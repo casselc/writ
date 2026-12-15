@@ -1,0 +1,176 @@
+(ns writ.hegel
+  "Optional generated state-graph exploration through jolt-hegel.
+
+  This namespace has no compile-time Hegel dependency. `explore` resolves the
+  integration only when called, so ordinary Writ checks do not load Hegel or
+  its native engine."
+  (:require [writ.spec.descriptors :as descriptors]
+            [writ.spec.explorer :as explorer]))
+
+(def ^:private format-version 1)
+
+(defn- usage! [reason data]
+  (throw (ex-info "cannot explore Writ graph with jolt-hegel"
+                  (assoc data :type ::invalid-exploration
+                         :writ/usage-error? true
+                         :reason reason))))
+
+(defn- checked-opts [opts]
+  (when-not (map? opts)
+    (usage! :invalid-options {:options opts}))
+  (when-let [unknown (seq (remove #{:graph :target :run-options
+                                    :journal-options :coverage?}
+                                  (keys opts)))]
+    (usage! :unknown-options {:options (vec (sort-by pr-str unknown))}))
+  (when (and (contains? opts :graph) (not (symbol? (:graph opts))))
+    (usage! :invalid-graph {:graph (:graph opts)}))
+  (when (and (contains? opts :target) (not (symbol? (:target opts))))
+    (usage! :invalid-target {:target (:target opts)}))
+  (when-not (map? (get opts :run-options {}))
+    (usage! :invalid-run-options {}))
+  (when-not (map? (get opts :journal-options {}))
+    (usage! :invalid-journal-options {}))
+  (when-not (or (nil? (:coverage? opts)) (boolean? (:coverage? opts)))
+    (usage! :invalid-coverage-option {:coverage? (:coverage? opts)}))
+  opts)
+
+(defn- resolve-backend []
+  (let [symbols ['hegel.writ/type-state-machine
+                 'hegel.writ/value-state-machine
+                 'hegel.core/run-test!
+                 'hegel.stateful.journal/run!]
+        resolved
+        (try
+          (mapv requiring-resolve symbols)
+          (catch java.io.FileNotFoundException error
+            (throw (ex-info "jolt-hegel is unavailable"
+                            {:type ::integration-unavailable
+                             :writ/usage-error? true
+                             :writ/error :integration-unavailable
+                             :integration :jolt-hegel
+                             :reason :hegel-unavailable}
+                            error)))
+          (catch Throwable error
+            (throw (ex-info "jolt-hegel failed to load"
+                            {:type ::integration-load-failed
+                             :writ/usage-error? true
+                             :writ/error :integration-load-failed
+                             :integration :jolt-hegel
+                             :reason :hegel-load-failed}
+                            error))))
+        missing (mapv first (filter (comp not ifn? second)
+                                    (map vector symbols resolved)))]
+    (when (seq missing)
+      (usage! :incompatible-hegel
+              {:integration :jolt-hegel :missing-capabilities missing}))
+    (zipmap [:compile :compile-value :run-test! :journal-run!] resolved)))
+
+(defn- select-graph [descriptor graph-id]
+  (let [matches (if graph-id
+                  (filterv #(= graph-id (:id %)) (:graphs descriptor))
+                  (:graphs descriptor))]
+    (when-not (= 1 (count matches))
+      (usage! (if (empty? matches) :graph-not-found :ambiguous-graph)
+              {:graph graph-id :matches (mapv :id matches)}))
+    (first matches)))
+
+(defn- resolve-operation [{:keys [target name] :as operation}]
+  (when-not (and (symbol? target) (symbol? name))
+    (usage! :invalid-operation {:operation operation}))
+  (let [target-ns (try (require target) (the-ns target)
+                       (catch Throwable error
+                         (throw (ex-info "cannot load Writ exploration target"
+                                         {:type ::invalid-exploration
+                                          :writ/usage-error? true
+                                          :reason :target-unavailable
+                                          :target target}
+                                         error))))
+        resolved (ns-resolve target-ns name)]
+    (when-not (and (var? resolved) (ifn? @resolved))
+      (usage! :operation-unavailable {:target target :operation name}))
+    resolved))
+
+(defn- default-coverage [compiled]
+  {:rules (into {}
+                (map (fn [{:keys [name]}]
+                       [name {:min-applied 1 :min-applied-cases 1}]))
+                (get-in compiled [:machine :rules]))})
+
+(defn- effective-run-options [graph compiled opts]
+  (let [runs (get-in graph [:testing :runs])
+        defaults (cond-> (:run-options compiled)
+                   (and (integer? runs) (pos? runs)) (assoc :test-cases runs))
+        requested (:run-options opts)
+        with-coverage
+        (if (and (not= false (:coverage? opts))
+                 (not (contains? requested :stateful-coverage)))
+          (assoc requested :stateful-coverage (default-coverage compiled))
+          requested)]
+    ;; Writ supplies graph defaults; an explicit Hegel option may deliberately
+    ;; tune the generated exploration without changing Writ's own graph check.
+    (merge defaults with-coverage)))
+
+(defn explore
+  "Explore one supported Writ type-state or value-state graph with jolt-hegel.
+
+  Options are `:graph`, `:target`, Hegel `:run-options`, journal options under
+  `:journal-options`, and `:coverage?` (default true). Writ supplies a default
+  obligation requiring at least one application in at least one case for every
+  grouped operation unless the caller supplies `:stateful-coverage` or disables
+  it.
+
+  Returns a Writ-owned envelope containing the unmodified Hegel result and
+  generated-evidence provenance. The ephemeral callbacks are never returned."
+  ([spec-ns] (explore spec-ns {}))
+  ([spec-ns opts]
+   (checked-opts opts)
+   (when-not (symbol? spec-ns)
+     (usage! :invalid-spec {:spec spec-ns}))
+   (let [descriptor (descriptors/graph-descriptors
+                     spec-ns (select-keys opts [:target]))
+         graph (select-graph descriptor (:graph opts))
+         kind (case (:kind graph)
+                :type-state :type-state
+                :value-state :value-state
+                (usage! :unsupported-graph-kind
+                        {:graph (:id graph) :kind (:kind graph)}))
+         ;; Resolve the optional backend before Writ evaluates a type-state
+         ;; start form or resolves executable target Vars for the plan.
+         {:keys [compile compile-value run-test! journal-run!]} (resolve-backend)
+         compiled
+         (case kind
+           :type-state
+           (compile (explorer/state-graph-explorer-plan
+                     spec-ns {:graph (:id graph)
+                              :target (:target descriptor)}))
+           :value-state
+           (compile-value descriptor {:graph (:id graph)
+                                      :resolve-operation resolve-operation})
+           (usage! :unsupported-graph-kind {:kind kind}))
+         run-options (effective-run-options graph compiled opts)
+         result (run-test! run-options
+                           (fn [_]
+                             (journal-run! (get opts :journal-options {})
+                                           (:machine compiled))))
+         provenance (:provenance compiled)]
+     {:writ/hegel format-version
+      :ok (boolean (:passed? result))
+      :status (:status result)
+      :evidence :generated
+      :spec spec-ns
+      :target (:target descriptor)
+      :graph (:id graph)
+      :kind (:kind graph)
+      :provenance provenance
+      :result result})))
+
+(defn explore!
+  "`explore`, throwing with the Writ-owned report when exploration fails."
+  ([spec-ns] (explore! spec-ns {}))
+  ([spec-ns opts]
+   (let [report (explore spec-ns opts)]
+     (if (:ok report)
+       report
+       (throw (ex-info "jolt-hegel exploration failed"
+                       {:writ/error :hegel-exploration-failed
+                        :report report}))))))

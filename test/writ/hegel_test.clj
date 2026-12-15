@@ -1,0 +1,163 @@
+(ns writ.hegel-test
+  (:require [clojure.test :refer [deftest is testing]]
+            [writ.hegel :as hegel]
+            [writ.spec-demo.counter-spec]
+            [writ.spec-demo.turnstile-graph-spec]))
+
+(defn- error-of [f]
+  (try (f) nil (catch Throwable error error)))
+
+(defn- fake-backend [seen result]
+  {:compile
+   (fn [plan]
+     (swap! seen assoc :plan plan)
+     {:machine {:fake true :rules [{:name "step"}]}
+      :run-options {:stateful-step-count (:max-steps plan)}
+      :provenance {:source :writ/type-state :graph (:graph plan)}})
+   :compile-value
+   (fn [descriptor opts]
+     (swap! seen assoc :descriptor descriptor :value-options opts)
+     {:machine {:fake :value :rules [{:name "event-0"}]}
+      :provenance {:source :writ/value-state}})
+   :run-test!
+   (fn [opts property]
+     (swap! seen assoc :run-options opts :property-result (property nil))
+     result)
+   :journal-run!
+   (fn [opts machine]
+     (swap! seen assoc :journal-options opts :machine machine)
+     :journal-ran)})
+
+(defn- with-resolver [resolver f]
+  (with-redefs-fn {#'writ.hegel/resolve-backend resolver} f))
+
+(defn- with-backend [backend f]
+  (with-resolver (constantly backend) f))
+
+(deftest requiring-the-integration-does-not-load-hegel
+  (is (nil? (find-ns 'hegel.core)))
+  (is (nil? (find-ns 'hegel.writ))))
+
+(deftest explore-owns-the-writ-to-hegel-workflow
+  (let [seen (atom {})
+        result {:passed? true :status :passed}
+        report
+        (with-backend
+          (fake-backend seen result)
+          #(hegel/explore
+            'writ.spec-demo.counter-spec
+            {:run-options {:seed 42 :database ""}
+             :journal-options {:max-entries 32}}))]
+    (is (= 1 (:writ/hegel report)))
+    (is (:ok report))
+    (is (= :generated (:evidence report)))
+    (is (= 'writ.spec-demo.counter (:target report)))
+    (is (= 'counter (:graph report)))
+    (is (= result (:result report)))
+    (is (not (contains? report :plan)))
+    (is (= {:fake true :rules [{:name "step"}]} (:machine @seen)))
+    (is (= {:max-entries 32} (:journal-options @seen)))
+    (is (= :journal-ran (:property-result @seen)))
+    (is (= 50 (get-in @seen [:run-options :test-cases])))
+    (is (= 30 (get-in @seen [:run-options :stateful-step-count])))
+    (is (= 42 (get-in @seen [:run-options :seed])))
+    (is (= {"step" {:min-applied 1 :min-applied-cases 1}}
+           (get-in @seen [:run-options :stateful-coverage :rules])))))
+
+(deftest value-state-graphs-use-the-same-writ-entry-point
+  (let [seen (atom {})
+        report (with-backend
+                 (fake-backend seen {:passed? true :status :passed})
+                 #(hegel/explore 'writ.spec-demo.turnstile-graph-spec
+                                 {:graph 'turnstile}))]
+    (is (= :value-state (:kind report)))
+    (is (= :writ/value-state (get-in report [:provenance :source])))
+    (is (some #(= 'turnstile (:id %)) (get-in @seen [:descriptor :graphs])))
+    (is (= 'turnstile (get-in @seen [:value-options :graph])))
+    (is (fn? (get-in @seen [:value-options :resolve-operation])))
+    (is (= {"event-0" {:min-applied 1 :min-applied-cases 1}}
+           (get-in @seen [:run-options :stateful-coverage :rules])))))
+
+(deftest caller-coverage-is-preserved-and-defaults-can-be-disabled
+  (let [supplied {:rules {"step" {:min-applied 23}}}
+        seen (atom {})]
+    (with-backend
+      (fake-backend seen {:passed? true :status :passed})
+      #(hegel/explore 'writ.spec-demo.counter-spec
+                      {:run-options {:stateful-coverage supplied}}))
+    (is (= supplied (get-in @seen [:run-options :stateful-coverage])))
+    (reset! seen {})
+    (with-backend
+      (fake-backend seen {:passed? true :status :passed})
+      #(hegel/explore 'writ.spec-demo.counter-spec {:coverage? false}))
+    (is (not (contains? (:run-options @seen) :stateful-coverage)))))
+
+(deftest option-errors-happen-before-backend-resolution
+  (let [resolved? (atom false)
+        error (with-resolver
+                (fn [] (reset! resolved? true))
+                #(error-of (fn []
+                             (hegel/explore 'writ.spec-demo.counter-spec
+                                            {:future true}))))]
+    (is (= :unknown-options (:reason (ex-data error))))
+    (is (false? @resolved?))))
+
+(deftest unavailable-backends-fail-before-executable-plan-construction
+  (let [plan-called? (atom false)
+        unavailable (ex-info "jolt-hegel is unavailable"
+                             {:writ/error :integration-unavailable
+                              :reason :hegel-unavailable})
+        error
+        (with-redefs-fn
+          {#'writ.spec.explorer/state-graph-explorer-plan
+           (fn [& _] (reset! plan-called? true) (throw (ex-info "plan ran" {})))
+           #'writ.hegel/resolve-backend (fn [] (throw unavailable))}
+          #(error-of (fn []
+                       (hegel/explore 'writ.spec-demo.counter-spec))))]
+    (is (identical? unavailable error))
+    (is (false? @plan-called?))))
+
+(deftest explore-bang-throws-the-writ-report
+  (let [result {:passed? false :status :failed}
+        error (with-backend
+                (fake-backend (atom {}) result)
+                #(error-of (fn []
+                             (hegel/explore! 'writ.spec-demo.counter-spec))))]
+    (is (= :hegel-exploration-failed (:writ/error (ex-data error))))
+    (is (= result (get-in (ex-data error) [:report :result])))))
+
+(deftest a-missing-optional-integration-has-a-structured-error
+  (let [cause (ex-info "missing namespace" {})
+        error (with-resolver
+                (fn [] (throw (ex-info "jolt-hegel is unavailable"
+                                       {:writ/usage-error? true
+                                        :writ/error :integration-unavailable
+                                        :integration :jolt-hegel
+                                        :reason :hegel-unavailable}
+                                       cause)))
+                #(error-of (fn []
+                             (hegel/explore 'writ.spec-demo.counter-spec))))]
+    (is (= :integration-unavailable (:writ/error (ex-data error))))
+    (is (= :hegel-unavailable (:reason (ex-data error))))
+    (is (identical? cause (ex-cause error)))))
+
+(deftest incompatible-hegel-versions-name-missing-capabilities
+  (let [error
+        (with-redefs-fn
+          {#'clojure.core/requiring-resolve
+           (fn [sym]
+             (when-not (= 'hegel.writ/value-state-machine sym) identity))}
+          #(error-of (fn [] (#'writ.hegel/resolve-backend))))]
+    (is (= :incompatible-hegel (:reason (ex-data error))))
+    (is (= ['hegel.writ/value-state-machine]
+           (:missing-capabilities (ex-data error))))))
+
+(deftest backend-load-failures-are-not-called-missing-dependencies
+  (let [cause (ex-info "native setup failed" {:hegel/usage-error? true})
+        error
+        (with-redefs-fn
+          {#'clojure.core/requiring-resolve (fn [_] (throw cause))}
+          #(error-of (fn [] (#'writ.hegel/resolve-backend))))]
+    (is (= :integration-load-failed (:writ/error (ex-data error))))
+    (is (= :hegel-load-failed (:reason (ex-data error))))
+    (is (identical? cause (ex-cause error)))))

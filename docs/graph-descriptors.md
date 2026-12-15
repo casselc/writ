@@ -33,9 +33,9 @@ Every graph has `:id`, `:kind`, and `:capabilities`.
   fixed non-state arguments, state argument position, guard, and frame when
   present. Invariants and guards retain their source form and namespace for
   display and provenance; consumers must not evaluate them as a substitute
-  for Writ's semantics. Its capability is
-  `:declarative`: classifying returned values among refinement states still
-  requires a Writ-aware adapter or a future runtime API.
+  for Writ's semantics. Its portable capability is `:declarative`.
+  `state-graph-explorer-plan` is the separate in-process runtime seam for the
+  supported subset; it keeps classification and target execution Writ-owned.
 - `:value-state` gives the resolved state and event domains, explicit
   transitions, and `:default-transition :keep`. Domains include values
   inferred from field-less data constructors, not just values written in the
@@ -54,3 +54,44 @@ persist descriptors must define and validate their own portable projection.
 This API deliberately does not return compiled closures, proof caches, or the
 mutable registry map. Writ may change those internals without changing the
 descriptor format.
+
+## Optional jolt-hegel exploration
+
+Consumers that add jolt-hegel as a test dependency can use Writ's façade for
+generated state-machine exploration:
+
+```clojure
+(require '[writ.hegel :as hegel])
+
+(hegel/explore
+ 'shop.counter-spec
+ {:graph 'counter
+  :target 'shop.counter
+  :run-options {:seed 42 :test-cases 50}})
+```
+
+`writ.hegel` loads jolt-hegel only when `explore` or `explore!` is called.
+Ordinary Writ users acquire no Hegel or native dependency. The façade supports
+qualified value-state graphs and the current type-state explorer-plan subset.
+By default, every grouped rule must be applied at least once in at least one
+case; this does not prove every source-state edge of a grouped operation ran.
+The Writ-owned envelope carries `:evidence :generated` and the unmodified Hegel
+result, but not the ephemeral plan or caller run-option callbacks. Set
+`:coverage? false` or provide `:stateful-coverage` in `:run-options` to change
+the default obligation.
+
+The type-state plan is ephemeral and is never returned or persisted. Writ owns
+initial-value evaluation, target resolution, refinement classification, and
+edge-local landing checks. jolt-hegel owns generated sequences, shrinking,
+coverage, bounded journals, and confirmation. A generated pass is not a proof,
+an exhaustive path result, or a final-state reachability result; keep Writ's
+ordinary check enabled.
+
+Type-state version 1 rejects guards, cases, frames, actors, models,
+projections, invariants, extra arguments, and nonzero state positions before
+execution. Behaviour graphs remain whole-run graphs and are rejected by this
+stepwise façade.
+
+Writ does not install or configure jolt-hegel. Follow jolt-hegel's
+[installation guide](https://github.com/chucklehead-dev/jolt-hegel/blob/main/docs/INSTALLATION.md),
+including its native-library and standalone-resource requirements.

@@ -83,6 +83,29 @@ ordinary fn call, so the spec namespace it checks is quoted.
                        :git/sha "<sha>"}}}}}
 ```
 
+### Optional generated graph exploration
+
+Writ's ordinary checks and proofs remain the authority for a spec. For an
+additional generated-history search, add jolt-hegel as a test dependency and
+call the Writ-owned façade:
+
+```clojure
+(require '[writ.hegel :as hegel])
+
+(hegel/explore!
+ 'my.shop-spec
+ {:graph 'checkout
+  :run-options {:seed 42 :test-cases 50}})
+```
+
+The integration is lazy: requiring or running ordinary Writ does not load
+jolt-hegel or its native engine. Supported type-state graphs keep refinement
+classification and target execution inside Writ; value-state graphs use their
+resolved domains and default transitions. Hegel supplies stateful generation,
+shrinking, replay evidence, coverage, and bounded journals. See
+[Graph descriptors](docs/graph-descriptors.md#optional-jolt-hegel-exploration)
+for options, limits, and evidence semantics.
+
 ## Behaviour specs
 
 A behaviour spec is the blueprint of a program: what it takes, the
