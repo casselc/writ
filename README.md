@@ -95,6 +95,7 @@ call the Writ-owned façade:
 (hegel/explore!
  'my.shop-spec
  {:graph 'checkout
+  :kind :value-state
   :run-options {:seed 42 :test-cases 50}})
 ```
 

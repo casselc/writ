@@ -18,12 +18,15 @@
 (defn- checked-opts [opts]
   (when-not (map? opts)
     (usage! :invalid-options {:options opts}))
-  (when-let [unknown (seq (remove #{:graph :target :run-options
+  (when-let [unknown (seq (remove #{:graph :kind :target :run-options
                                     :journal-options :coverage?}
                                   (keys opts)))]
     (usage! :unknown-options {:options (vec (sort-by pr-str unknown))}))
   (when (and (contains? opts :graph) (not (symbol? (:graph opts))))
     (usage! :invalid-graph {:graph (:graph opts)}))
+  (when (and (contains? opts :kind)
+             (not (contains? #{:type-state :value-state} (:kind opts))))
+    (usage! :invalid-kind {:kind (:kind opts)}))
   (when (and (contains? opts :target) (not (symbol? (:target opts))))
     (usage! :invalid-target {:target (:target opts)}))
   (when-not (map? (get opts :run-options {}))
@@ -65,10 +68,10 @@
               {:integration :jolt-hegel :missing-capabilities missing}))
     (zipmap [:compile :compile-value :run-test! :journal-run!] resolved)))
 
-(defn- select-graph [descriptor graph-id]
-  (let [matches (if graph-id
-                  (filterv #(= graph-id (:id %)) (:graphs descriptor))
-                  (:graphs descriptor))]
+(defn- select-graph [descriptor graph-id kind]
+  (let [matches (filterv #(and (or (nil? graph-id) (= graph-id (:id %)))
+                               (or (nil? kind) (= kind (:kind %))))
+                         (:graphs descriptor))]
     (when-not (= 1 (count matches))
       (usage! (if (empty? matches) :graph-not-found :ambiguous-graph)
               {:graph graph-id :matches (mapv :id matches)}))
@@ -113,8 +116,9 @@
 (defn explore
   "Explore one supported Writ type-state or value-state graph with jolt-hegel.
 
-  Options are `:graph`, `:target`, Hegel `:run-options`, journal options under
-  `:journal-options`, and `:coverage?` (default true). Writ supplies a default
+  Options are `:graph`, `:kind` (`:type-state` or `:value-state`), `:target`,
+  Hegel `:run-options`, journal options under `:journal-options`, and
+  `:coverage?` (default true). Writ supplies a default
   obligation requiring at least one application in at least one case for every
   grouped operation unless the caller supplies `:stateful-coverage` or disables
   it.
@@ -128,7 +132,7 @@
      (usage! :invalid-spec {:spec spec-ns}))
    (let [descriptor (descriptors/graph-descriptors
                      spec-ns (select-keys opts [:target]))
-         graph (select-graph descriptor (:graph opts))
+         graph (select-graph descriptor (:graph opts) (:kind opts))
          kind (case (:kind graph)
                 :type-state :type-state
                 :value-state :value-state

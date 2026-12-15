@@ -66,6 +66,7 @@ generated state-machine exploration:
 (hegel/explore
  'shop.counter-spec
  {:graph 'counter
+  :kind :type-state
   :target 'shop.counter
   :run-options {:seed 42 :test-cases 50}})
 ```
@@ -73,6 +74,8 @@ generated state-machine exploration:
 `writ.hegel` loads jolt-hegel only when `explore` or `explore!` is called.
 Ordinary Writ users acquire no Hegel or native dependency. The façade supports
 qualified value-state graphs and the current type-state explorer-plan subset.
+Use `:kind` when a graph name has both projections; ambiguous selection is an
+error rather than an implicit preference.
 By default, every grouped rule must be applied at least once in at least one
 case; this does not prove every source-state edge of a grouped operation ran.
 The Writ-owned envelope carries `:evidence :generated` and the unmodified Hegel

@@ -69,7 +69,7 @@
         report (with-backend
                  (fake-backend seen {:passed? true :status :passed})
                  #(hegel/explore 'writ.spec-demo.turnstile-graph-spec
-                                 {:graph 'turnstile}))]
+                                 {:graph 'turnstile :kind :value-state}))]
     (is (= :value-state (:kind report)))
     (is (= :writ/value-state (get-in report [:provenance :source])))
     (is (some #(= 'turnstile (:id %)) (get-in @seen [:descriptor :graphs])))
@@ -77,6 +77,17 @@
     (is (fn? (get-in @seen [:value-options :resolve-operation])))
     (is (= {"event-0" {:min-applied 1 :min-applied-cases 1}}
            (get-in @seen [:run-options :stateful-coverage :rules])))))
+
+(deftest kind-disambiguates-shared-graph-identities
+  (let [descriptor {:graphs [{:id 'turnstile :kind :type-state}
+                             {:id 'turnstile :kind :value-state}]}
+        error (error-of
+               #(#'writ.hegel/select-graph descriptor 'turnstile nil))]
+    (is (= :ambiguous-graph (:reason (ex-data error))))
+    (is (= ['turnstile 'turnstile] (:matches (ex-data error))))
+    (is (= :value-state
+           (:kind (#'writ.hegel/select-graph
+                   descriptor 'turnstile :value-state))))))
 
 (deftest caller-coverage-is-preserved-and-defaults-can-be-disabled
   (let [supplied {:rules {"step" {:min-applied 23}}}
