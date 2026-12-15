@@ -34,7 +34,11 @@
                                       :by (:by v) :own-when (:own-when v))
       (and (map? v) (:changes v)) (assoc :changes (:changes v))
       i (assoc :case (inc i)
-               :cases (mapv (fn [c] {:guard (:when c) :tos (in-order (:to c))}) v0)))))
+               :cases (mapv (fn [c] (cond-> {:guard (:when c)
+                                             :tos (in-order (:to c))}
+                                      (:own-when c) (assoc :own-when (:own-when c))
+                                      (:by c) (assoc :by (:by c))))
+                            v0)))))
 
 (defn- insert-at [v i x] (vec (concat (take i v) [x] (drop i v))))
 

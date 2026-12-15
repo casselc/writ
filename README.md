@@ -3436,6 +3436,11 @@ bin/migrate_behaviour.clj path/to/x_spec.clj` rewrites it.
 `stateDiagram-v2`, and `(spec/plan 'my.spec)` prints it with the rest of
 the plan; see [Other entry points](#other-entry-points).
 
+Tools that need the graph as data can call
+`(spec/graph-descriptors 'my.spec)`. It returns a versioned, defensive
+projection of type-state, value-state, or behaviour graphs without exposing
+Writ's registry internals; see [Graph descriptors](docs/graph-descriptors.md).
+
 ### Graphs of values
 
 Some code is a state machine: a screen flow, a protocol, an order's

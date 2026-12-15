@@ -71,6 +71,7 @@
             [writ.spec.adequacy :as adequacy :refer [*stand-ins* *target-originals*]]
             [writ.spec.calls :as calls]
             [writ.spec.graph :as graph]
+            [writ.spec.descriptors :as descriptors]
             [writ.spec.plan :as plan]
             [writ.spec.fit :as fit]
             [writ.spec.instrument :as instrument]
@@ -164,6 +165,7 @@
 (def call-graph calls/call-graph)
 (def effects-of effects-ns/effects-of)
 (def without graph/without)
+(def graph-descriptors descriptors/graph-descriptors)
 (defn split
   "Where behaviour spec spec-ns's graph can be cut in two, for a graph
   grown past what a reader can hold: each part with one entry, of
@@ -220,7 +222,7 @@
           :when (identical? @here @there)]
     (alter-meta! here merge (select-keys (meta there) [:doc :arglists]))))
 
-(carry-docs! (map #(symbol (str "writ.spec." %)) '[surface prop gen laws static adequacy calls graph plan fit instrument report prove obligations trials probe check]))
+(carry-docs! (map #(symbol (str "writ.spec." %)) '[surface prop gen laws static adequacy calls graph descriptors plan fit instrument report prove obligations trials probe check]))
 
 (defn- default-target
   "The namespace a spec namespace constrains when it names none: its own

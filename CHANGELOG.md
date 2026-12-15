@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Integrations
+
+- `writ.spec/graph-descriptors` returns a versioned, defensive description of
+  type-state, value-state, and behaviour graphs. It resolves value-machine
+  domains and normalizes behaviour routing while keeping Writ's mutable
+  registry and compiled semantics private. Type-state descriptors are
+  explicitly declarative; integrations that execute them still need a
+  Writ-aware adapter. See `docs/graph-descriptors.md`.
+
 ### Behaviour specs
 
 - A spec whose header gives `:in` or `:out` is a behaviour spec. Its graph

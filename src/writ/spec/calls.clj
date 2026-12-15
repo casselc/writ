@@ -5,6 +5,7 @@
             [writ.book :as book]
             [writ.check :as ck]
             [writ.lower :as l]
+            [writ.spec.machine :as machine]
             [writ.spec.surface :refer [defn-parts source-url]]
             [writ.spec.prop :refer [head?]]
             [writ.spec.static :refer [ns-names]]))
@@ -380,19 +381,6 @@
 
 ;; --- machines ----------------------------------------------------------------------
 
-(defn- enum-values
-  "Every value of type `t`, when it has only field-less constructors (or
-  is Bool), in declaration order; nil otherwise."
-  [t data]
-  (cond
-    (= 'Bool t) [true false]
-    (symbol? t)
-    (when-let [f (first (filter #(= t (second %)) data))]
-      (let [ctors (remove vector? (drop 2 f))]
-        (when (every? symbol? ctors)
-          (mapv (fn [c] [(keyword (name c))]) ctors))))
-    :else nil))
-
 (defn table-edges
   "[from event to] for each transition the table lists."
   [transitions]
@@ -450,21 +438,11 @@
   (apply str (pr-str (first (first path)))
          (for [[_ ev t] path] (str " -" (pr-str ev) "-> " (pr-str t)))))
 
-(defn- machine-domain
-  "[states events] a machine's step is checked over."
-  [[_ {:keys [step start transitions final states events]}] {:keys [anns data]}]
-  (let [sig (get anns step)
-        listed (distinct (concat [start] (keys transitions)
-                                 (mapcat vals (vals transitions)) final))]
-    [(vec (or states (enum-values (first (:params sig)) data) listed))
-     (vec (or events (enum-values (second (:params sig)) data)
-              (distinct (mapcat keys (vals transitions)))))]))
-
 (defn machine-prop
   "The machine's table as one closed proposition, so the adequacy check
   holds each stand-in for the step fn to it as it does to the laws."
   [[_ {:keys [step transitions]} :as m] e]
-  (let [[states events] (machine-domain m e)]
+  (let [[states events] (machine/domain m e)]
     (cons 'and (for [s states, ev events]
                  (list '= (list step (list 'quote s) (list 'quote ev))
                        (list 'quote (get-in transitions [s ev] s)))))))
@@ -521,7 +499,7 @@
   then check the table against the machine's own constraints."
   [[nm {:keys [step transitions] :as spec} :as m] e target]
   (let [f (some-> (ns-resolve (the-ns target) step) deref)
-        [states events] (machine-domain m e)
+        [states events] (machine/domain m e)
         mismatches (machine-mismatches f transitions states events)
         errors (machine-rule-errors spec states)
         base {:machine nm :step step :states (count states) :events (count events)}]
