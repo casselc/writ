@@ -72,6 +72,7 @@
             [writ.spec.calls :as calls]
             [writ.spec.graph :as graph]
             [writ.spec.descriptors :as descriptors]
+            [writ.spec.explorer :as explorer]
             [writ.spec.plan :as plan]
             [writ.spec.fit :as fit]
             [writ.spec.instrument :as instrument]
@@ -166,6 +167,7 @@
 (def effects-of effects-ns/effects-of)
 (def without graph/without)
 (def graph-descriptors descriptors/graph-descriptors)
+(def state-graph-explorer-plan explorer/state-graph-explorer-plan)
 (defn split
   "Where behaviour spec spec-ns's graph can be cut in two, for a graph
   grown past what a reader can hold: each part with one entry, of
