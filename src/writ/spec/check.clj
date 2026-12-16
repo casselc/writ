@@ -673,8 +673,22 @@
                           (data-descriptor declaration)))))
         descriptors))))
 
+(defn- structural-implication?
+  "Can `holds` discard while evaluating this proposition structure?
+
+  `and` is evaluated proposition by proposition, so an implication in one of
+  its branches remains a hypothesis boundary. Implications embedded in an
+  ordinary Clojure expression have already been desugared to `if` and are not
+  classified here."
+  [body]
+  (or (head? body "=>")
+      (and (head? body "and")
+           (boolean (some structural-implication? (rest body))))))
+
 (defn- law-logic [body]
-  {:kind (if (head? body "=>") :implication :unconditional)})
+  {:kind (if (structural-implication? body)
+           :implication
+           :unconditional)})
 
 (defn- verdict-path [logic result]
   (case (:kind logic)

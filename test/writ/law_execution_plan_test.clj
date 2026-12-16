@@ -1,6 +1,7 @@
 (ns writ.law-execution-plan-test
   (:require [clojure.test :refer [deftest is testing]]
             [writ.spec :as spec]
+            [writ.spec-demo.conjoined-implication-spec]
             [writ.spec-demo.kernel-laws :as kernel-laws]
             [writ.spec-demo.kernel-laws-spec]
             [writ.spec-demo.ping-spec]
@@ -73,6 +74,17 @@
     (with-redefs [kernel-laws/clamp (fn [_ _ _] 100)]
       (is (= :hypothesis-true (:path (evaluate! [0 -1 1]))))
       (is (= :fail (:result (evaluate! [0 -1 1])))))))
+
+(deftest a-structural-implication-under-conjunction-retains-its-path
+  (let [plan (spec/law-execution-plan
+              'writ.spec-demo.conjoined-implication-spec
+              {:laws ['positive-values-echo-and-all-values-are-stable]})
+        law (first (:laws plan))]
+    (is (= {:kind :implication} (:logic law)))
+    (is (= {:result :discard :path :hypothesis-false}
+           ((:evaluate! law) [0])))
+    (is (= {:result :pass :path :hypothesis-true}
+           ((:evaluate! law) [1])))))
 
 (deftest generated-values-are-checked-before-the-target-runs
   (let [plan (spec/law-execution-plan
