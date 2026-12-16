@@ -5,6 +5,7 @@
             [writ.spec-demo.counter-spec]
             [writ.spec-demo.hatch-spec]
             [writ.spec-demo.kernel-laws-spec]
+            [writ.spec-demo.ticket-blank-spec]
             [writ.spec-demo.turnstile-graph-spec]))
 
 (defn- error-of [f]
@@ -374,3 +375,44 @@
     (is (= :integration-load-failed (:writ/error (ex-data error))))
     (is (= :hegel-load-failed (:reason (ex-data error))))
     (is (identical? cause (ex-cause error)))))
+
+(deftest check-behavior-owns-the-whole-run-workflow
+  (let [seen (atom {})
+        executor (fn [_ input] {:input input})
+        backend {:compile-behaviour
+                 (fn [plan opts]
+                   (swap! seen assoc :plan plan :compile-options opts)
+                   {:property (fn [_] :checked)
+                    :provenance {:source :writ/behaviour}})
+                 :run-test!
+                 (fn [opts property]
+                   (swap! seen assoc :run-options opts
+                                      :property-result (property nil))
+                   {:passed? true :status :passed})}
+        report
+        (with-redefs-fn
+          {#'writ.hegel/resolve-behaviour-backend (constantly backend)}
+          #(hegel/check-behavior
+            'writ.spec-demo.ticket-blank-spec
+            {:execute executor :run-options {:seed 17 :database ""}}))]
+    (is (:ok report))
+    (is (= :behaviour (:kind report)))
+    (is (= 'writ.spec-demo.ticket-blank (:target report)))
+    (is (= 1 (get-in @seen [:plan :writ/behaviour-execution-plan])))
+    (is (identical? executor (get-in @seen [:compile-options :execute])))
+    (is (= :checked (:property-result @seen)))
+    (is (= 17 (get-in @seen [:run-options :seed])))
+    (is (= "writ.spec-demo.ticket-blank-spec/ticket-blank"
+           (get-in @seen [:run-options :name])))))
+
+(deftest check-behavior-validates-before-resolving-hegel
+  (let [resolved? (atom false)
+        error (with-redefs-fn
+                {#'writ.hegel/resolve-behaviour-backend
+                 (fn [] (reset! resolved? true))}
+                #(error-of
+                  (fn []
+                    (hegel/check-behavior
+                     'writ.spec-demo.ticket-blank-spec {}))))]
+    (is (= :missing-execute (:reason (ex-data error))))
+    (is (false? @resolved?))))

@@ -88,6 +88,7 @@
             [writ.spec.behaviour-split :as split]
             [writ.spec.behaviour-graph :as bgraph]
             [writ.spec.behaviour-plan :as behaviour-plan]
+            [writ.spec.behaviour-execution :as behaviour-execution]
             [writ.spec.temporal :as temporal]
             [writ.spec.liveness-forms :as live-forms]))
 
@@ -169,6 +170,7 @@
 (def graph-descriptors descriptors/graph-descriptors)
 (def state-graph-explorer-plan explorer/state-graph-explorer-plan)
 (def law-execution-plan check/law-execution-plan)
+(def behaviour-execution-plan behaviour-execution/behaviour-execution-plan)
 (defn split
   "Where behaviour spec spec-ns's graph can be cut in two, for a graph
   grown past what a reader can hold: each part with one entry, of

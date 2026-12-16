@@ -4,7 +4,8 @@
   This namespace has no compile-time Hegel dependency. `explore` resolves the
   integration only when called, so ordinary Writ checks do not load Hegel or
   its native engine."
-  (:require [writ.spec.check :as check]
+  (:require [writ.spec.behaviour-execution :as behaviour-execution]
+            [writ.spec.check :as check]
             [writ.spec.descriptors :as descriptors]
             [writ.spec.explorer :as explorer]))
 
@@ -92,6 +93,11 @@
   (resolve-capabilities
    [[:compile-laws 'hegel.writ/law-properties]
     [:law-coverage 'hegel.writ/law-coverage]
+    [:run-test! 'hegel.core/run-test!]]))
+
+(defn- resolve-behaviour-backend []
+  (resolve-capabilities
+   [[:compile-behaviour 'hegel.writ/behavior-property]
     [:run-test! 'hegel.core/run-test!]]))
 
 (defn- select-graph [descriptor graph-id kind]
@@ -335,4 +341,74 @@
       report
       (throw (ex-info "jolt-hegel Writ law check failed"
                       {:writ/error :hegel-law-check-failed
+                       :report report})))))
+
+;; --- generated behaviour checking -----------------------------------------
+
+(defn- checked-behaviour-opts [opts]
+  (when-not (map? opts)
+    (usage! :invalid-options {:options opts}))
+  (when-let [unknown (seq (remove #{:target :input-generator :setup :execute
+                                    :teardown :run-options}
+                                  (keys opts)))]
+    (usage! :unknown-options {:options (vec (sort-by pr-str unknown))}))
+  (when (and (contains? opts :target) (not (symbol? (:target opts))))
+    (usage! :invalid-target {:target (:target opts)}))
+  (doseq [key [:setup :execute :teardown]
+          :when (contains? opts key)]
+    (when-not (fn? (get opts key))
+      (usage! :invalid-callback {:callback key})))
+  (when-not (fn? (:execute opts))
+    (usage! :missing-execute {}))
+  (when-not (map? (get opts :run-options {}))
+    (usage! :invalid-run-options {}))
+  opts)
+
+(defn check-behavior
+  "Generate inputs, execute a real implementation, and check its Writ runs.
+
+  `:execute` receives `[fixture input]` and returns a complete `writ.trace`.
+  Optional `:setup` and `:teardown` bracket every generated candidate and every
+  shrink replay. Common Writ input shapes are derived automatically; an opaque
+  Hegel `:input-generator` can replace that derivation. `:run-options` are
+  ordinary Hegel options and `:target` selects an alternate implementation.
+
+  Writ owns run conformance and refuses incomplete value-law evidence. Hegel
+  owns generation, shrinking, replay, and lifecycle. The report is generated
+  evidence, not a proof."
+  [spec-ns opts]
+  (checked-behaviour-opts opts)
+  (when-not (symbol? spec-ns)
+    (usage! :invalid-spec {:spec spec-ns}))
+  (let [{:keys [compile-behaviour run-test!]} (resolve-behaviour-backend)
+        plan (behaviour-execution/behaviour-execution-plan
+              spec-ns (select-keys opts [:target]))
+        compiled (compile-behaviour
+                  plan (select-keys opts [:input-generator :setup :execute
+                                          :teardown]))
+        requested (get opts :run-options {})
+        run-options (cond-> requested
+                      (not (contains? requested :name))
+                      (assoc :name (str spec-ns "/" (get-in plan [:graph :id]))))
+        result (run-test! run-options (:property compiled))
+        ok (boolean (:passed? result))]
+    {:writ/hegel format-version
+     :ok ok
+     :status (if ok (:status result) :failed)
+     :evidence :generated
+     :spec spec-ns
+     :target (:target plan)
+     :graph (get-in plan [:graph :id])
+     :kind :behaviour
+     :provenance (:provenance compiled)
+     :result result}))
+
+(defn check-behavior!
+  "`check-behavior`, throwing with the Writ-owned report on failure."
+  [spec-ns opts]
+  (let [report (check-behavior spec-ns opts)]
+    (if (:ok report)
+      report
+      (throw (ex-info "jolt-hegel Writ behaviour check failed"
+                      {:writ/error :hegel-behaviour-check-failed
                        :report report})))))
