@@ -260,7 +260,7 @@
 
 (defn- law-coverage-run-options [spec-ns law opts]
   (let [normal (law-run-options spec-ns law opts)]
-    (assoc normal
+    (assoc (dissoc normal :coverage)
            :name (str (:name normal) "/coverage")
            :phases [:generate]
            :observations? true)))

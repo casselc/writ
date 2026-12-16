@@ -270,7 +270,11 @@
             'writ.spec-demo.kernel-laws-spec
             {:laws ['clamp-stays-in-range]
              :law-coverage {'clamp-stays-in-range requirements}
-             :run-options {:test-cases 25 :database ""}}))
+             :run-options {:test-cases 25
+                           :database ""
+                           :coverage {:scope :exploration
+                                      :requirements {"application/path"
+                                                     {:min-count 1}}}}}))
         run (first (:runs report))
         [normal evidence] (:run-calls @seen)]
     (is (:ok report))
@@ -278,8 +282,10 @@
     (is (= 25 (:test-cases normal)))
     (is (not (contains? normal :phases)))
     (is (not (contains? normal :observations?)))
+    (is (contains? normal :coverage))
     (is (= [:generate] (:phases evidence)))
     (is (true? (:observations? evidence)))
+    (is (not (contains? evidence :coverage)))
     (is (= "writ.spec-demo.kernel-laws-spec/clamp-stays-in-range/coverage"
            (:name evidence)))
     (is (= requirements (:coverage-requirements @seen)))
