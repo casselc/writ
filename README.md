@@ -141,6 +141,38 @@ shrinking, replay evidence, coverage, and bounded journals. See
 [Graph descriptors](docs/graph-descriptors.md#optional-jolt-hegel-exploration)
 for options, limits, and evidence semantics.
 
+### One Malli domain, selectable generated-law backend
+
+`writ.generated` lets an application describe a law's binder domains once with
+Malli and select either stock test.check or jolt-hegel at the call site:
+
+```clojure
+(require '[writ.generated :as generated])
+
+(generated/check-laws
+ 'my.shop-spec
+ {:backend :test-check                 ; or :hegel
+  :laws ['reservation-is-idempotent]
+  :domains
+  {'reservation-is-idempotent
+   {'reservation {:malli Reservation}}}
+  :run-options {:test-cases 500 :seed 20261224}})
+```
+
+Writ owns the selected law, binding order, target invocation, and verdict.
+Malli owns the value domain. The selected runner owns generation and shrinking.
+Every selected law and binder must have exactly one domain, so a misspelled or
+silently unused schema is rejected before either optional integration loads.
+The returned Writ envelope has the same top-level verdict and per-law summary
+for both backends; backend-specific replay and diagnostics remain available in
+`:backend-report`. Raw schemas and generator objects are not returned.
+
+The `:test-check` backend resolves `malli.generator/generator` and therefore
+uses Malli's normal JVM generator stack. The `:hegel` backend resolves
+`hegel.malli/generator`, so the same schema can drive native generation on
+Jolt without loading Malli's test.check adapter. A generated pass remains
+evidence rather than proof.
+
 ### Optional generated law checking
 
 The same façade can run selected original Writ laws with Hegel generation and
