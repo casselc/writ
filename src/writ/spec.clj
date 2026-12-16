@@ -168,6 +168,7 @@
 (def without graph/without)
 (def graph-descriptors descriptors/graph-descriptors)
 (def state-graph-explorer-plan explorer/state-graph-explorer-plan)
+(def law-execution-plan check/law-execution-plan)
 (defn split
   "Where behaviour spec spec-ns's graph can be cut in two, for a graph
   grown past what a reader can hold: each part with one entry, of

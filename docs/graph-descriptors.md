@@ -120,3 +120,40 @@ rejected by this stepwise façade.
 Writ does not install or configure jolt-hegel. Follow jolt-hegel's
 [installation guide](https://github.com/chucklehead-dev/jolt-hegel/blob/main/docs/INSTALLATION.md),
 including its native-library and standalone-resource requirements.
+
+## Optional jolt-hegel law checks
+
+`writ.hegel/check-laws` supplements Writ's ordinary test.check run with native
+Hegel exploration while retaining Writ as the semantic authority. It builds a
+versioned, ephemeral `law-execution-plan` from the same qualified proposition
+and evaluator used by `writ.spec/check`. Hegel never translates the law into a
+second property language: it supplies binding values, and Writ returns
+`:pass`, `:fail`, or `:discard` after invoking the target implementation.
+
+```clojure
+(writ.hegel/check-laws
+ 'shop.query-spec
+ {:laws ['union-commutes 'filter-is-idempotent]
+  :run-options {:test-cases 500 :seed 42 :database ""}})
+```
+
+Version 1 accepts explicitly selected universal laws without nested
+quantifiers. It rejects deferred termination obligations, external assumptions,
+and behaviour variables because running a callback without their normal Writ
+lifecycle would be unsound. Closed examples and existential witnesses remain
+with `writ.spec/check`.
+
+The Hegel backend derives generators for Writ's built-in `Int`, `Nat`, `Bool`,
+`String`, `Char`, and `Unit` binders. Provenance records the exact finite domain
+used for each derived binder. For application types or deliberately correlated
+values, `:input-generators` may override an individual law with one Hegel
+generator returning its complete binding vector. Writ checks its length and
+every value's declared type before target invocation. Invalid values are
+reported by law, index, and type without copying the value into configuration
+errors.
+
+Each selected law runs independently, so its Hegel result has an unambiguous
+seed, failure identity, minimized binding map, and replay options. Plans,
+callbacks, and generator objects never enter the returned provenance. Failure
+results do contain the minimized bindings as counterexample input; apply the
+normal Hegel redaction and artifact policy before persisting sensitive values.

@@ -141,6 +141,39 @@ shrinking, replay evidence, coverage, and bounded journals. See
 [Graph descriptors](docs/graph-descriptors.md#optional-jolt-hegel-exploration)
 for options, limits, and evidence semantics.
 
+### Optional generated law checking
+
+The same façade can run selected original Writ laws with Hegel generation and
+shrinking. Writ still validates the binder values and evaluates the registered
+proposition against the target implementation:
+
+```clojure
+(hegel/check-laws
+ 'my.shop-spec
+ {:laws ['reservation-is-idempotent]
+  :run-options {:test-cases 500 :database ""}})
+```
+
+Hegel derives native generators for `Int`, `Nat`, `Bool`, `String`, `Char`, and
+`Unit`. A law over an application type requires an explicit whole-input
+generator. The same override is useful when inputs should be correlated:
+
+```clojure
+(require '[hegel.generator :as g])
+
+(hegel/check-laws
+ 'my.set-spec
+ {:laws ['union-commutes]
+  :input-generators
+  {'union-commutes
+   (g/fmap (fn [x] [x x]) (g/integer -100 100))}})
+```
+
+The override produces the complete vector of quantified bindings, allowing it
+to shrink related values together. Each law is a separate Hegel run with its
+own seed and replay evidence. A generated pass remains `:evidence :generated`,
+not a Writ proof or an adequacy result.
+
 ## Behaviour specs
 
 A behaviour spec is the blueprint of a program: what it takes, the

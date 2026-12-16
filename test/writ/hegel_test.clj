@@ -4,6 +4,7 @@
             [writ.spec-demo.argument-counter-spec]
             [writ.spec-demo.counter-spec]
             [writ.spec-demo.hatch-spec]
+            [writ.spec-demo.kernel-laws-spec]
             [writ.spec-demo.turnstile-graph-spec]))
 
 (defn- error-of [f]
@@ -27,6 +28,14 @@
      (swap! seen assoc :descriptor descriptor :value-options opts)
      {:machine {:fake :value :rules [{:name "event-0"}]}
       :provenance {:source :writ/value-state}})
+   :compile-laws
+   (fn [plan opts]
+     (swap! seen assoc :law-plan plan :law-compile-options opts)
+     {:properties
+      (mapv (fn [{:keys [id]}]
+              {:law id :property (fn [_] :law-ran)})
+            (:laws plan))
+      :provenance {:source :writ/law :plan-version 1}})
    :run-test!
    (fn [opts property]
      (swap! seen assoc :run-options opts :property-result (property nil))
@@ -41,6 +50,9 @@
 
 (defn- with-backend [backend f]
   (with-resolver (constantly backend) f))
+
+(defn- with-law-backend [backend f]
+  (with-redefs-fn {#'writ.hegel/resolve-law-backend (constantly backend)} f))
 
 (deftest requiring-the-integration-does-not-load-hegel
   (is (nil? (find-ns 'hegel.core)))
@@ -195,6 +207,41 @@
                              (hegel/explore! 'writ.spec-demo.counter-spec))))]
     (is (= :hegel-exploration-failed (:writ/error (ex-data error))))
     (is (= result (get-in (ex-data error) [:report :result])))))
+
+(deftest check-laws-runs-each-original-writ-law-independently
+  (let [seen (atom {})
+        result {:passed? true :status :passed :seed 17}
+        report
+        (with-law-backend
+          (fake-backend seen result)
+          #(hegel/check-laws
+            'writ.spec-demo.kernel-laws-spec
+            {:laws ['add-commutes]
+             :run-options {:test-cases 25 :database ""}}))]
+    (is (:ok report))
+    (is (= :generated (:evidence report)))
+    (is (= ['add-commutes] (:laws report)))
+    (is (= :writ/law (get-in report [:provenance :source])))
+    (is (= result (get-in report [:runs 0 :result])))
+    (is (= :law-ran (:property-result @seen)))
+    (is (= "writ.spec-demo.kernel-laws-spec/add-commutes"
+           (get-in @seen [:run-options :name])))
+    (is (= 25 (get-in @seen [:run-options :test-cases])))
+    (is (= {} (:law-compile-options @seen)))
+    (is (not (contains? report :plan)))
+    (is (not (contains? report :input-generators)))))
+
+(deftest check-laws-forwards-optional-whole-input-overrides
+  (let [seen (atom {})
+        generator (Object.)]
+    (with-law-backend
+      (fake-backend seen {:passed? true :status :passed})
+      #(hegel/check-laws
+        'writ.spec-demo.kernel-laws-spec
+        {:laws ['add-commutes]
+         :input-generators {'add-commutes generator}}))
+    (is (= {'add-commutes generator}
+           (get-in @seen [:law-compile-options :input-generators])))))
 
 (deftest a-missing-optional-integration-has-a-structured-error
   (let [cause (ex-info "missing namespace" {})

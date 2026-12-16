@@ -4,7 +4,8 @@
   This namespace has no compile-time Hegel dependency. `explore` resolves the
   integration only when called, so ordinary Writ checks do not load Hegel or
   its native engine."
-  (:require [writ.spec.descriptors :as descriptors]
+  (:require [writ.spec.check :as check]
+            [writ.spec.descriptors :as descriptors]
             [writ.spec.explorer :as explorer]))
 
 (def ^:private format-version 1)
@@ -52,11 +53,8 @@
     (usage! :invalid-coverage-option {:coverage? (:coverage? opts)}))
   opts)
 
-(defn- resolve-backend []
-  (let [symbols ['hegel.writ/type-state-machine
-                 'hegel.writ/value-state-machine
-                 'hegel.core/run-test!
-                 'hegel.stateful.journal/run!]
+(defn- resolve-capabilities [capabilities]
+  (let [symbols (mapv second capabilities)
         resolved
         (try
           (mapv requiring-resolve symbols)
@@ -81,7 +79,19 @@
     (when (seq missing)
       (usage! :incompatible-hegel
               {:integration :jolt-hegel :missing-capabilities missing}))
-    (zipmap [:compile :compile-value :run-test! :journal-run!] resolved)))
+    (zipmap (map first capabilities) resolved)))
+
+(defn- resolve-backend []
+  (resolve-capabilities
+   [[:compile 'hegel.writ/type-state-machine]
+    [:compile-value 'hegel.writ/value-state-machine]
+    [:run-test! 'hegel.core/run-test!]
+    [:journal-run! 'hegel.stateful.journal/run!]]))
+
+(defn- resolve-law-backend []
+  (resolve-capabilities
+   [[:compile-laws 'hegel.writ/law-properties]
+    [:run-test! 'hegel.core/run-test!]]))
 
 (defn- select-graph [descriptor graph-id kind]
   (let [matches (filterv #(and (or (nil? graph-id) (= graph-id (:id %)))
@@ -208,3 +218,86 @@
        (throw (ex-info "jolt-hegel exploration failed"
                        {:writ/error :hegel-exploration-failed
                         :report report}))))))
+
+;; --- generated law checking -------------------------------------------------
+
+(defn- checked-law-opts [opts]
+  (when-not (map? opts)
+    (usage! :invalid-options {:options opts}))
+  (when-let [unknown (seq (remove #{:target :laws :input-generators
+                                    :run-options}
+                                  (keys opts)))]
+    (usage! :unknown-options {:options (vec (sort-by pr-str unknown))}))
+  (when (and (contains? opts :target) (not (symbol? (:target opts))))
+    (usage! :invalid-target {:target (:target opts)}))
+  (let [laws (:laws opts)]
+    (when-not (and (vector? laws) (seq laws) (every? symbol? laws))
+      (usage! :invalid-laws {:laws laws}))
+    (when-not (= (count laws) (count (distinct laws)))
+      (usage! :duplicate-laws {:laws laws})))
+  (when (and (contains? opts :input-generators)
+             (not (map? (:input-generators opts))))
+    (usage! :invalid-input-generators {}))
+  (when-not (map? (get opts :run-options {}))
+    (usage! :invalid-run-options {}))
+  opts)
+
+(defn- law-run-options [spec-ns law opts]
+  (cond-> (get opts :run-options {})
+    (not (contains? (get opts :run-options {}) :name))
+    (assoc :name (str spec-ns "/" law))))
+
+(defn check-laws
+  "Check selected Writ universal laws with jolt-hegel generation and shrinking.
+
+  `:laws` is a non-empty vector of exact Writ law names.
+  Hegel derives generators for Writ's built-in scalar binder types. Optional
+  `:input-generators` entries override individual laws with one opaque Hegel
+  generator producing the complete vector of quantified binding values.
+  Whole-input overrides can correlate values and shrink the binding environment
+  together. `:target` selects an alternate implementation and `:run-options`
+  are applied to every independent Hegel run.
+
+  Writ qualifies and evaluates the original registered proposition; Hegel owns
+  only generation, shrinking and replay. The result is generated evidence, not
+  proof, and contains no execution-plan callbacks or generator objects."
+  [spec-ns opts]
+  (checked-law-opts opts)
+  (when-not (symbol? spec-ns)
+    (usage! :invalid-spec {:spec spec-ns}))
+  (let [plan (check/law-execution-plan
+              spec-ns (select-keys opts [:target :laws]))
+        {:keys [compile-laws run-test!]} (resolve-law-backend)
+        compiled (compile-laws plan
+                               (cond-> {}
+                                 (contains? opts :input-generators)
+                                 (assoc :input-generators
+                                        (:input-generators opts))))
+        runs (mapv (fn [{:keys [law property]}]
+                     (let [result (run-test! (law-run-options spec-ns law opts)
+                                             property)]
+                       {:law law
+                        :ok (boolean (:passed? result))
+                        :status (:status result)
+                        :result result}))
+                   (:properties compiled))
+        ok (every? :ok runs)]
+    {:writ/hegel format-version
+     :ok ok
+     :status (if ok :passed :failed)
+     :evidence :generated
+     :spec spec-ns
+     :target (:target plan)
+     :laws (:laws opts)
+     :provenance (:provenance compiled)
+     :runs runs}))
+
+(defn check-laws!
+  "`check-laws`, throwing with the Writ-owned report when a law fails."
+  [spec-ns opts]
+  (let [report (check-laws spec-ns opts)]
+    (if (:ok report)
+      report
+      (throw (ex-info "jolt-hegel Writ law check failed"
+                      {:writ/error :hegel-law-check-failed
+                       :report report})))))
