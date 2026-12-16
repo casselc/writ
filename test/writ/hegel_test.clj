@@ -32,13 +32,28 @@
    (fn [plan opts]
      (swap! seen assoc :law-plan plan :law-compile-options opts)
      {:properties
-      (mapv (fn [{:keys [id]}]
-              {:law id :property (fn [_] :law-ran)})
+      (mapv (fn [{:keys [id logic]}]
+              {:law id :logic logic :property (fn [_] :law-ran)})
             (:laws plan))
-      :provenance {:source :writ/law :plan-version 1}})
+      :provenance {:source :writ/law :plan-version 2}})
+   :law-coverage
+   (fn [compiled-law coverage-result requirements]
+     (swap! seen assoc :coverage-law (:law compiled-law)
+            :coverage-result coverage-result
+            :coverage-requirements requirements)
+     {:law (:law compiled-law)
+      :logic (get-in compiled-law [:logic :kind])
+      :scope :generation-only
+      :confirmed? true
+      :requirements requirements
+      :passed? (not= false (:law-coverage-passed? coverage-result))})
    :run-test!
    (fn [opts property]
-     (swap! seen assoc :run-options opts :property-result (property nil))
+     (swap! seen
+            (fn [state]
+              (-> state
+                  (assoc :run-options opts :property-result (property nil))
+                  (update :run-calls (fnil conj []) opts))))
      result)
    :journal-run!
    (fn [opts machine]
@@ -242,6 +257,81 @@
          :input-generators {'add-commutes generator}}))
     (is (= {'add-commutes generator}
            (get-in @seen [:law-compile-options :input-generators])))))
+
+(deftest law-coverage-uses-separate-confirmed-generation-only-evidence
+  (let [seen (atom {})
+        requirements {:min-hypothesis-true 2
+                      :min-hypothesis-false 1}
+        result {:passed? true :status :passed :seed 17}
+        report
+        (with-law-backend
+          (fake-backend seen result)
+          #(hegel/check-laws
+            'writ.spec-demo.kernel-laws-spec
+            {:laws ['clamp-stays-in-range]
+             :law-coverage {'clamp-stays-in-range requirements}
+             :run-options {:test-cases 25 :database ""}}))
+        run (first (:runs report))
+        [normal evidence] (:run-calls @seen)]
+    (is (:ok report))
+    (is (= 2 (count (:run-calls @seen))))
+    (is (= 25 (:test-cases normal)))
+    (is (not (contains? normal :phases)))
+    (is (not (contains? normal :observations?)))
+    (is (= [:generate] (:phases evidence)))
+    (is (true? (:observations? evidence)))
+    (is (= "writ.spec-demo.kernel-laws-spec/clamp-stays-in-range/coverage"
+           (:name evidence)))
+    (is (= requirements (:coverage-requirements @seen)))
+    (is (= :implication (get-in run [:law-coverage :logic])))
+    (is (true? (get-in run [:law-coverage :confirmed?])))
+    (is (= result (get-in run [:law-coverage :result])))))
+
+(deftest a-law-coverage-verdict-is-part-of-the-run-verdict
+  (let [seen (atom {})
+        result {:passed? true :status :passed
+                :law-coverage-passed? false}
+        report
+        (with-law-backend
+          (fake-backend seen result)
+          #(hegel/check-laws
+            'writ.spec-demo.kernel-laws-spec
+            {:laws ['clamp-stays-in-range]
+             :law-coverage
+             {'clamp-stays-in-range {:min-hypothesis-true 10}}}))]
+    (is (false? (:ok report)))
+    (is (= :failed (:status report)))
+    (is (false? (get-in report [:runs 0 :ok])))
+    (is (= :failed (get-in report [:runs 0 :status])))
+    (is (false? (get-in report [:runs 0 :law-coverage :passed?])))))
+
+(deftest law-coverage-options-are-checked-before-backend-resolution
+  (let [resolved? (atom false)
+        invalid (with-redefs-fn
+                  {#'writ.hegel/resolve-law-backend
+                   (fn [] (reset! resolved? true))}
+                  #(error-of
+                    (fn []
+                      (hegel/check-laws
+                       'writ.spec-demo.kernel-laws-spec
+                       {:laws ['add-commutes]
+                        :law-coverage []}))))]
+    (is (= :invalid-law-coverage (:reason (ex-data invalid))))
+    (is (false? @resolved?)))
+  (let [resolved? (atom false)
+        unknown (with-redefs-fn
+                  {#'writ.hegel/resolve-law-backend
+                   (fn [] (reset! resolved? true))}
+                  #(error-of
+                    (fn []
+                      (hegel/check-laws
+                       'writ.spec-demo.kernel-laws-spec
+                       {:laws ['add-commutes]
+                        :law-coverage
+                        {'not-selected {:min-hypothesis-true 1}}}))))]
+    (is (= :unknown-law-coverage (:reason (ex-data unknown))))
+    (is (= ['not-selected] (:laws (ex-data unknown))))
+    (is (false? @resolved?))))
 
 (deftest a-missing-optional-integration-has-a-structured-error
   (let [cause (ex-info "missing namespace" {})

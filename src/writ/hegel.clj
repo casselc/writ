@@ -91,6 +91,7 @@
 (defn- resolve-law-backend []
   (resolve-capabilities
    [[:compile-laws 'hegel.writ/law-properties]
+    [:law-coverage 'hegel.writ/law-coverage]
     [:run-test! 'hegel.core/run-test!]]))
 
 (defn- select-graph [descriptor graph-id kind]
@@ -225,7 +226,7 @@
   (when-not (map? opts)
     (usage! :invalid-options {:options opts}))
   (when-let [unknown (seq (remove #{:target :laws :input-generators
-                                    :run-options}
+                                    :law-coverage :run-options}
                                   (keys opts)))]
     (usage! :unknown-options {:options (vec (sort-by pr-str unknown))}))
   (when (and (contains? opts :target) (not (symbol? (:target opts))))
@@ -238,6 +239,16 @@
   (when (and (contains? opts :input-generators)
              (not (map? (:input-generators opts))))
     (usage! :invalid-input-generators {}))
+  (when (contains? opts :law-coverage)
+    (let [coverage (:law-coverage opts)
+          selected (set (:laws opts))]
+      (when-not (map? coverage)
+        (usage! :invalid-law-coverage {}))
+      (when-let [unknown (seq (remove selected (keys coverage)))]
+        (usage! :unknown-law-coverage
+                {:laws (vec (sort-by str unknown))}))
+      (when-not (every? map? (vals coverage))
+        (usage! :invalid-law-coverage {}))))
   (when-not (map? (get opts :run-options {}))
     (usage! :invalid-run-options {}))
   opts)
@@ -246,6 +257,33 @@
   (cond-> (get opts :run-options {})
     (not (contains? (get opts :run-options {}) :name))
     (assoc :name (str spec-ns "/" law))))
+
+(defn- law-coverage-run-options [spec-ns law opts]
+  (let [normal (law-run-options spec-ns law opts)]
+    (assoc normal
+           :name (str (:name normal) "/coverage")
+           :phases [:generate]
+           :observations? true)))
+
+(defn- run-law [{:keys [run-test! law-coverage]} spec-ns opts
+                {:keys [law property] :as compiled-law}]
+  (let [result (run-test! (law-run-options spec-ns law opts) property)
+        requirements (get (:law-coverage opts) law)
+        coverage-result (when requirements
+                          (run-test! (law-coverage-run-options spec-ns law opts)
+                                     property))
+        coverage (when requirements
+                   (assoc (law-coverage compiled-law coverage-result requirements)
+                          :result coverage-result))
+        ok (and (:passed? result)
+                (or (nil? coverage)
+                    (and (get-in coverage [:result :passed?])
+                         (:passed? coverage))))]
+    (cond-> {:law law
+             :ok (boolean ok)
+             :status (if ok (:status result) :failed)
+             :result result}
+      coverage (assoc :law-coverage coverage))))
 
 (defn check-laws
   "Check selected Writ universal laws with jolt-hegel generation and shrinking.
@@ -256,7 +294,11 @@
   generator producing the complete vector of quantified binding values.
   Whole-input overrides can correlate values and shrink the binding environment
   together. `:target` selects an alternate implementation and `:run-options`
-  are applied to every independent Hegel run.
+  are applied to every independent Hegel run. Optional `:law-coverage` maps a
+  selected law to non-vacuity requirements such as `:min-hypothesis-true` and
+  `:min-hypothesis-false`. Each requested law receives a separate confirmed
+  generation-only observations run; its ordinary run retains Hegel's normal
+  shrinking and replay behavior.
 
   Writ qualifies and evaluates the original registered proposition; Hegel owns
   only generation, shrinking and replay. The result is generated evidence, not
@@ -267,20 +309,13 @@
     (usage! :invalid-spec {:spec spec-ns}))
   (let [plan (check/law-execution-plan
               spec-ns (select-keys opts [:target :laws]))
-        {:keys [compile-laws run-test!]} (resolve-law-backend)
+        {:keys [compile-laws] :as backend} (resolve-law-backend)
         compiled (compile-laws plan
                                (cond-> {}
                                  (contains? opts :input-generators)
                                  (assoc :input-generators
                                         (:input-generators opts))))
-        runs (mapv (fn [{:keys [law property]}]
-                     (let [result (run-test! (law-run-options spec-ns law opts)
-                                             property)]
-                       {:law law
-                        :ok (boolean (:passed? result))
-                        :status (:status result)
-                        :result result}))
-                   (:properties compiled))
+        runs (mapv #(run-law backend spec-ns opts %) (:properties compiled))
         ok (every? :ok runs)]
     {:writ/hegel format-version
      :ok ok

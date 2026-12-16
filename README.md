@@ -155,8 +155,11 @@ proposition against the target implementation:
 ```
 
 Hegel derives native generators for `Int`, `Nat`, `Bool`, `String`, `Char`, and
-`Unit`. A law over an application type requires an explicit whole-input
-generator. The same override is useful when inputs should be correlated:
+`Unit`, and for finite, nonrecursive Writ `data` declarations reachable from
+the law's binders. Constructor fields and instantiated type parameters are
+derived with the enclosing value. Recursive data, records, broad types such as
+`Any`, and intentionally correlated inputs require an explicit whole-input
+generator:
 
 ```clojure
 (require '[hegel.generator :as g])
@@ -173,6 +176,27 @@ The override produces the complete vector of quantified bindings, allowing it
 to shrink related values together. Each law is a separate Hegel run with its
 own seed and replay evidence. A generated pass remains `:evidence :generated`,
 not a Writ proof or an adequacy result.
+
+An implication can otherwise pass because its hypothesis was rarely—or
+never—true. Optional law coverage makes the required semantic paths explicit:
+
+```clojure
+(hegel/check-laws
+ 'my.shop-spec
+ {:laws ['only-a-reserved-order-is-charged]
+  :law-coverage
+  {'only-a-reserved-order-is-charged
+   {:min-hypothesis-true 10
+    :min-hypothesis-false 5
+    :min-conclusion-checks 10}}
+  :run-options {:test-cases 500 :database ""}})
+```
+
+Coverage uses a separate generation-only observations run, so its counts omit
+targeting and speculative shrink attempts. The ordinary law run still retains
+normal shrinking and replay. Its confirmed per-law counts and requirement
+verdict appear under `:law-coverage`; a missed requirement fails the Writ-owned
+run-level verdict.
 
 ## Behaviour specs
 
