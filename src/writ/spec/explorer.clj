@@ -13,6 +13,7 @@
             [writ.spec.surface :as surface]))
 
 (def ^:private plan-version 1)
+(def ^:private selected-plan-version 2)
 
 (defn- usage! [reason data]
   (throw (ex-info "cannot build Writ state-graph explorer plan"
@@ -23,12 +24,19 @@
 (defn- checked-opts [opts]
   (when-not (map? opts)
     (usage! :invalid-options {:options opts}))
-  (when-let [unknown (seq (remove #{:graph :target} (keys opts)))]
+  (when-let [unknown (seq (remove #{:graph :target :operations} (keys opts)))]
     (usage! :unknown-options {:options (vec (sort-by pr-str unknown))}))
   (when (and (contains? opts :graph) (not (symbol? (:graph opts))))
     (usage! :invalid-graph {:graph (:graph opts)}))
   (when (and (contains? opts :target) (not (symbol? (:target opts))))
     (usage! :invalid-target {:target (:target opts)}))
+  (when (contains? opts :operations)
+    (let [operations (:operations opts)]
+      (when-not (and (vector? operations) (seq operations)
+                     (every? symbol? operations))
+        (usage! :invalid-operations {:operations operations}))
+      (when-not (= (count operations) (count (distinct operations)))
+        (usage! :duplicate-operations {:operations operations}))))
   opts)
 
 (defn- select-graph [descriptor graph-id]
@@ -42,27 +50,57 @@
 (defn- operation-name [f]
   (or (first (arity/split-name f)) f))
 
-(defn- supported-graph! [g]
+(defn- supported-operation! [{:keys [operation] :as rule}]
+  (when-not (= #{:id :from :operation :targets} (set (keys rule)))
+    (usage! :unsupported-rule-semantics
+            {:rule (:id rule)
+             :operation (:name operation)
+             :fields (vec (sort-by pr-str
+                                   (remove #{:id :from :operation :targets}
+                                           (keys rule))))}))
+  (when-not (and (= :target (:kind operation))
+                 (= 1 (:arity operation))
+                 (zero? (:state-position operation))
+                 (empty? (:arguments operation)))
+    (usage! :unsupported-operation
+            {:rule (:id rule) :operation operation})))
+
+(defn- supported-graph! [g selected? rules]
   (when-not (= :adapter-required (:execution g))
     (usage! :unsupported-execution {:execution (:execution g)}))
   (when-not (= #{:declarative} (:capabilities g))
     (usage! :unsupported-capabilities {:capabilities (:capabilities g)}))
-  (when (seq (:features g))
+  (when (and (not selected?) (seq (:features g)))
     (usage! :unsupported-features {:features (:features g)}))
   (when (seq (:invariants g))
     (usage! :unsupported-invariants {:invariants (mapv :id (:invariants g))}))
   (when-not (and (vector? (:start g)) (= 2 (count (:start g))))
     (usage! :unsupported-start {:start (:start g)}))
-  (when-not (seq (:rules g))
+  (when-not (seq rules)
     (usage! :no-rules {:graph (:id g)}))
-  (doseq [{:keys [operation] :as rule} (:rules g)]
-    (when-not (and (= :target (:kind operation))
-                   (= 1 (:arity operation))
-                   (zero? (:state-position operation))
-                   (empty? (:arguments operation)))
-      (usage! :unsupported-operation
-              {:rule (:id rule) :operation operation})))
+  (doseq [rule rules] (supported-operation! rule))
   g)
+
+(defn- operation-selection [g requested]
+  (let [all (vec (distinct (map #(get-in % [:operation :name]) (:rules g))))
+        known (set all)]
+    (if requested
+      (let [unknown (vec (remove known requested))]
+        (when (seq unknown)
+          (usage! :unknown-operations {:operations unknown :known all}))
+        {:operations requested
+         :omitted (vec (remove (set requested) all))
+         :rules (filterv #(contains? (set requested)
+                                     (get-in % [:operation :name]))
+                         (:rules g))})
+      {:operations all :omitted [] :rules (:rules g)})))
+
+(defn- reachable-states [start rules]
+  (loop [reached #{start}]
+    (let [next (into reached
+                     (mapcat :targets)
+                     (filter #(contains? reached (:from %)) rules))]
+      (if (= reached next) reached (recur next)))))
 
 (defn- load-target! [target]
   (try (require target) (the-ns target)
@@ -150,7 +188,11 @@
   their sole argument, with a concrete start and no guards, cases, frames,
   actors, model, projections, extra arguments, or invariants.  Writ evaluates
   the start and owns target invocation and landing classification; consumers
-  must not evaluate source forms from the accompanying descriptor."
+  must not evaluate source forms from the accompanying descriptor.
+
+  `:operations` selects complete operation groups from a mixed graph. Selected
+  plans are version 2 and explicitly record omitted operations; unsupported
+  semantics on an omitted operation do not become exploration claims."
   ([spec-ns] (state-graph-explorer-plan spec-ns {}))
   ([spec-ns opts]
    (checked-opts opts)
@@ -158,19 +200,38 @@
      (usage! :invalid-spec {:spec spec-ns}))
    (let [descriptor (descriptors/graph-descriptors
                      spec-ns (select-keys opts [:target]))
-         graph-data (supported-graph! (select-graph descriptor (:graph opts)))
+         graph-data (select-graph descriptor (:graph opts))
+         selection (operation-selection graph-data (:operations opts))
+         _ (supported-graph! graph-data (contains? opts :operations)
+                             (:rules selection))
          entry (get @surface/registry spec-ns)
          [_ graph-data-internal :as graph-entry]
          (first (filter #(= (:id graph-data) (first %)) (:graphs entry)))
          target (:target descriptor)
          state-types (vec (:states graph-data-internal))
          internal-edges (vec (graph/graph-edges graph-entry))
-         edges-by-operation (group-by (comp operation-name :f) internal-edges)
-         rules-by-operation (group-by #(get-in % [:operation :name]) (:rules graph-data))]
+         all-edges-by-operation (group-by (comp operation-name :f) internal-edges)
+         all-rules-by-operation
+         (group-by #(get-in % [:operation :name]) (:rules graph-data))
+         selected (set (:operations selection))
+         edges-by-operation (select-keys all-edges-by-operation selected)
+         rules-by-operation (select-keys all-rules-by-operation selected)]
      (when-not graph-entry
        (usage! :graph-not-found {:graph (:id graph-data)}))
-     (when-not (= (set (keys rules-by-operation)) (set (keys edges-by-operation)))
+     (when-not (= (set (keys all-rules-by-operation))
+                  (set (keys all-edges-by-operation)))
        (usage! :descriptor-mismatch {:graph (:id graph-data)}))
+     (let [reachable (reachable-states (first (:start graph-data))
+                                       (:rules selection))
+           unreachable
+           (filterv (fn [operation]
+                      (not-any? #(and (= operation (get-in % [:operation :name]))
+                                      (contains? reachable (:from %)))
+                                (:rules selection)))
+                    (:operations selection))]
+       (when (seq unreachable)
+         (usage! :unreachable-operations
+                 {:operations unreachable :reachable-states reachable})))
      ;; Everything above is declarative validation. Resolution and evaluation
      ;; begin only after the complete graph shape is known to be supported.
      (let [target-ns (load-target! target)
@@ -206,10 +267,17 @@
                              (assoc :apply! (partial apply-operation state-types tenv
                                                      resolved allowed (:id rule)))))
                        resolved-rules)]
-       {:writ/state-graph-explorer-plan plan-version
-        :descriptor descriptor
-        :graph (:id graph-data)
-        :initial initial
-        :max-steps (get-in graph-data [:testing :depth])
-        :states (set (map first state-types))
-        :rules rules}))))
+       (cond->
+        {:writ/state-graph-explorer-plan
+         (if (contains? opts :operations) selected-plan-version plan-version)
+         :descriptor descriptor
+         :graph (:id graph-data)
+         :initial initial
+         :max-steps (get-in graph-data [:testing :depth])
+         :states (set (map first state-types))
+         :rules rules}
+         (contains? opts :operations)
+         (assoc :selection
+                {:scope (if (seq (:omitted selection)) :partial :complete)
+                 :operations (:operations selection)
+                 :omitted (:omitted selection)}))))))

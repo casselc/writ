@@ -99,6 +99,19 @@ call the Writ-owned façade:
   :run-options {:seed 42 :test-cases 50}})
 ```
 
+For a mixed type-state graph, `:operations` selects complete operation groups:
+
+```clojure
+(hegel/explore
+ 'my.shop-spec
+ {:graph 'checkout
+  :kind :type-state
+  :operations ['reserve 'charge]})
+```
+
+The result records omitted operations as partial generated evidence. Selection
+never turns an unsupported edge into a claim that it was tested.
+
 The integration is lazy: requiring or running ordinary Writ does not load
 jolt-hegel or its native engine. Supported type-state graphs keep refinement
 classification and target execution inside Writ; value-state graphs use their

@@ -76,6 +76,15 @@ Ordinary Writ users acquire no Hegel or native dependency. The façade supports
 qualified value-state graphs and the current type-state explorer-plan subset.
 Use `:kind` when a graph name has both projections; ambiguous selection is an
 error rather than an implicit preference.
+
+For type-state graphs, `:operations` may select whole operation groups from a
+mixed graph. Writ validates the selected declarations, retains every edge for
+each selected operation, and records selected and omitted operation names in a
+version-2 ephemeral plan. Unsupported semantics on omitted operations do not
+block the run, but provenance marks the evidence partial. Unknown, duplicate,
+unsupported, or unreachable selections fail before target resolution or start
+evaluation. Value-state graphs reject `:operations` because their rules model
+events rather than independently selectable target operations.
 By default, every grouped rule must be applied at least once in at least one
 case; this does not prove every source-state edge of a grouped operation ran.
 The Writ-owned envelope carries `:evidence :generated` and the unmodified Hegel

@@ -2,6 +2,7 @@
   (:require [clojure.test :refer [deftest is testing]]
             [writ.hegel :as hegel]
             [writ.spec-demo.counter-spec]
+            [writ.spec-demo.hatch-spec]
             [writ.spec-demo.turnstile-graph-spec]))
 
 (defn- error-of [f]
@@ -88,6 +89,23 @@
     (is (= :value-state
            (:kind (#'writ.hegel/select-graph
                    descriptor 'turnstile :value-state))))))
+
+(deftest operation-selection-reaches-the-backend-as-a-versioned-plan
+  (let [seen (atom {})
+        report
+        (with-backend
+          (fake-backend seen {:passed? true :status :passed})
+          #(hegel/explore 'writ.spec-demo.hatch-spec
+                          {:kind :type-state
+                           :operations ['open-hatch 'close-hatch]}))]
+    (is (:ok report))
+    (is (= 2 (get-in @seen [:plan :writ/state-graph-explorer-plan])))
+    (is (= {:scope :partial
+            :operations ['open-hatch 'close-hatch]
+            :omitted ['shove]}
+           (get-in @seen [:plan :selection])))
+    (is (= #{"open-hatch" "close-hatch"}
+           (set (map :id (get-in @seen [:plan :rules])))))))
 
 (deftest caller-coverage-is-preserved-and-defaults-can-be-disabled
   (let [supplied {:rules {"step" {:min-applied 23}}}

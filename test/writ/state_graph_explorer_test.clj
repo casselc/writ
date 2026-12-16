@@ -105,6 +105,24 @@
       (is (:writ/usage-error? (ex-data error)))
       (is (= reason (:reason (ex-data error)))))))
 
+(deftest operation-selection-is-explicit-and-keeps-complete-operation-groups
+  (let [plan (spec/state-graph-explorer-plan
+              'writ.spec-demo.hatch-spec
+              {:operations ['open-hatch 'close-hatch]})]
+    (is (= 2 (:writ/state-graph-explorer-plan plan)))
+    (is (= {:scope :partial
+            :operations ['open-hatch 'close-hatch]
+            :omitted ['shove]}
+           (:selection plan)))
+    (is (= #{"open-hatch" "close-hatch"} (set (map :id (:rules plan)))))
+    (is (= {:state :opened :value [:Opened 1]}
+           ((:apply! (some #(when (= "open-hatch" (:id %)) %) (:rules plan)))
+            (:initial plan))))
+    (let [error (error-of #(spec/state-graph-explorer-plan
+                            'writ.spec-demo.hatch-spec
+                            {:operations ['missing]}))]
+      (is (= :unknown-operations (:reason (ex-data error)))))))
+
 (deftest every-operation-resolves-before-the-start-expression-runs
   (reset! missing/starts 0)
   (let [error (error-of #(spec/state-graph-explorer-plan
