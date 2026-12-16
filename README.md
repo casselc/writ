@@ -198,6 +198,33 @@ normal shrinking and replay. Its confirmed per-law counts and requirement
 verdict appear under `:law-coverage`; a missed requirement fails the Writ-owned
 run-level verdict.
 
+### Optional generated behaviour checking
+
+`check-behavior` drives a real implementation with generated inputs and asks
+Writ to judge each complete trace:
+
+```clojure
+(require '[writ.hegel :as hegel]
+         '[writ.run :as run])
+
+(hegel/check-behavior
+ 'my.checkout-spec
+ {:setup open-disposable-store!
+  :execute (fn [store input]
+             (run/trace-of (run/run 'my.checkout store input)))
+  :teardown close-and-delete-store!
+  :run-options {:test-cases 100 :seed 42 :database ""}})
+```
+
+Hegel derives common scalar, fixed-map, tuple, union, and bounded collection
+input shapes; `:input-generator` overrides that choice when the useful domain
+is narrower or correlated. Setup and teardown bracket every generated and
+shrink-replayed candidate. The returned trace must identify the exact generated
+input. Writ checks its graph, outcomes, temporal patterns, and retained value
+laws. Source replay that Writ deliberately avoids because a step has external
+effects remains visible under `:unchecked`; it does not invalidate the
+independently observed run.
+
 ## Behaviour specs
 
 A behaviour spec is the blueprint of a program: what it takes, the
