@@ -728,8 +728,11 @@
 
   The plan contains executable callbacks and is deliberately not portable
   evidence. Integrations must not serialize it or describe a generated pass as
-  proof. Specs with assumptions, deferred termination obligations or behaviour
-  variables are rejected until a runner can preserve those lifecycle rules."
+  proof. Specs with deferred termination obligations or behaviour variables
+  are rejected until a runner can preserve those lifecycle rules. Assumed
+  functions execute normally, but this generated-law plan does not separately
+  test or prove their contracts; callers must retain the ordinary Writ check
+  for assumption qualification."
   [spec-ns opts]
   (law-plan-options! opts)
   (when-not (symbol? spec-ns)
@@ -743,8 +746,6 @@
       (when (seq deferred)
         (law-plan-usage! :termination-obligations
                          {:laws (mapv :name deferred)}))
-      (when (or (seq (:assumes e)) (seq (:assumptions e)))
-        (law-plan-usage! :assumptions-unsupported {}))
       (when (seq (:behaviour-vars e))
         (law-plan-usage! :behaviour-vars-unsupported {}))
       (let [by-name (into {} (map (juxt :name identity)) (:laws st))

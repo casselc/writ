@@ -6,6 +6,7 @@
             [writ.spec-demo.kernel-laws-spec]
             [writ.spec-demo.ping-spec]
             [writ.spec-demo.sign-spec]
+            [writ.spec-demo.tally-spec]
             [writ.spec-demo.tree-spec]))
 
 (defn- error-of [f]
@@ -96,6 +97,17 @@
     (is (= 'Int (:declared-type (ex-data error))))
     (is (not (contains? (ex-data error) :value)))
     (is (not (.contains (ex-message error) "secret")))))
+
+(deftest assumed-functions-run-as-real-code-without-claiming-their-obligations
+  (let [plan (spec/law-execution-plan
+              'writ.spec-demo.tally-spec
+              {:laws ['each-count-is-how-often]})
+        evaluate! (get-in plan [:laws 0 :evaluate!])]
+    (is (= [{:name 'xs :type '(List Nat)}
+            {:name 'x :type 'Nat}]
+           (get-in plan [:laws 0 :bindings])))
+    (is (= {:result :pass :path :unconditional}
+           (evaluate! [[1 2 1] 1])))))
 
 (deftest law-selection-is-exact-and-universal
   (testing "unknown and duplicate selections are refused"

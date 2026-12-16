@@ -295,7 +295,10 @@
   "Check selected Writ universal laws with jolt-hegel generation and shrinking.
 
   `:laws` is a non-empty vector of exact Writ law names.
-  Hegel derives generators for Writ's built-in scalar binder types. Optional
+  Hegel derives generators for Writ's portable scalar and structural binder
+  types. Assumed functions execute as their real implementations; their
+  contracts are not independently qualified by this generated run, so retain
+  the ordinary Writ check. Optional
   `:input-generators` entries override individual laws with one opaque Hegel
   generator producing the complete vector of quantified binding values.
   Whole-input overrides can correlate values and shrink the binding environment
