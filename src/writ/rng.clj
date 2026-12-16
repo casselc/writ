@@ -15,15 +15,17 @@
 
   `install!` makes clojure.test.check.random/make-random, given a seed,
   return one of these."
-  (:require [clojure.test.check.random :as random]
-            [jolt.scheme :as scheme]))
+  (:require [clojure.test.check.random :as random]))
 
 (def ^:private mixer
   "Scheme procedures over a generator's four halves, gamma hi and lo and
   state hi and lo, picked by number: 0 split, which writes six halves
   into a jolt array -- the first generator's state, the second's gamma
   and state -- 1 rand-long and 2 rand-double."
-  (scheme/eval-string "
+  (when-let [evaluate (try
+                        (requiring-resolve 'jolt.scheme/eval-string)
+                        (catch java.io.FileNotFoundException _ nil))]
+    (evaluate "
 (let ()
   (define m32 #xFFFFFFFF)
   (define m16 #xFFFF)
@@ -83,11 +85,11 @@
   (define (rand-double gh gl sh sl)
     (let*-values ([(h l) (add64 sh sl gh gl)] [(h l) (mix-64 h l)])
       (fl* (fixnum->flonum (fx+ (fx* h #x200000) (fxsrl l 11))) (expt 2.0 -53))))
-  (lambda (k) (case k [(0) split] [(1) rand-long] [(2) rand-double])))"))
+  (lambda (k) (case k [(0) split] [(1) rand-long] [(2) rand-double])))")))
 
-(def ^:private sr-split (mixer 0))
-(def ^:private sr-long (mixer 1))
-(def ^:private sr-double (mixer 2))
+(def ^:private sr-split (when mixer (mixer 0)))
+(def ^:private sr-long (when mixer (mixer 1)))
+(def ^:private sr-double (when mixer (mixer 2)))
 
 (deftype SplittableRandom [gh gl sh sl]
   random/IRandom
@@ -113,8 +115,11 @@
 (defn make-random
   "The generator test.check makes from seed, the golden gamma its own."
   [seed]
-  (let [u (if (neg? seed) (+ seed 18446744073709551616) seed)]
-    (SplittableRandom. 0x9e3779b9 0x7f4a7c15 (quot u 0x100000000) (mod u 0x100000000))))
+  (if mixer
+    (let [u (if (neg? seed) (+ seed 18446744073709551616) seed)]
+      (SplittableRandom. 0x9e3779b9 0x7f4a7c15
+                         (quot u 0x100000000) (mod u 0x100000000)))
+    (random/make-random seed)))
 
 (defonce ^:private original (atom nil))
 
@@ -122,7 +127,7 @@
   "Make test.check's make-random, given a seed, return these; without one
   it is as it was."
   []
-  (when-not @original
+  (when (and mixer (not @original))
     (reset! original @#'random/make-random)
     (let [f @original]
       (alter-var-root #'random/make-random
