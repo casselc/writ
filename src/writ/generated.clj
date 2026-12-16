@@ -12,6 +12,9 @@
 
 (def ^:private format-version 1)
 (def ^:private backends #{:test-check :hegel})
+(def ^:private coverage-keys
+  #{:min-hypothesis-true :min-hypothesis-false :min-conclusion-checks
+    :max-discard-ratio})
 
 (defn- usage! [reason data]
   (throw (ex-info "cannot run generated Writ laws"
@@ -38,7 +41,7 @@
 (defn- checked-options [opts]
   (when-not (map? opts)
     (usage! :invalid-options {:options opts}))
-  (when-let [unknown (seq (remove #{:backend :target :laws :domains
+  (when-let [unknown (seq (remove #{:backend :target :laws :domains :law-coverage
                                     :run-options :backend-options}
                                   (keys opts)))]
     (usage! :unknown-options {:options (vec (sort-by pr-str unknown))}))
@@ -53,6 +56,33 @@
     (usage! :duplicate-laws {:laws (:laws opts)}))
   (when-not (map? (:domains opts))
     (usage! :invalid-domains {:domains (:domains opts)}))
+  (when (contains? opts :law-coverage)
+    (let [coverage (:law-coverage opts)
+          selected (set (:laws opts))]
+      (when-not (map? coverage)
+        (usage! :invalid-law-coverage {}))
+      (when-let [unknown (seq (remove selected (keys coverage)))]
+        (usage! :unknown-law-coverage
+                {:laws (vec (sort-by str unknown))}))
+      (doseq [[law requirements] coverage]
+        (when-not (and (map? requirements) (seq requirements))
+          (usage! :invalid-law-coverage {:law law}))
+        (when-let [unknown (seq (remove coverage-keys (keys requirements)))]
+          (usage! :unknown-law-coverage-options
+                  {:law law :options (vec (sort-by str unknown))}))
+        (doseq [key [:min-hypothesis-true :min-hypothesis-false
+                     :min-conclusion-checks]
+                :when (contains? requirements key)]
+          (when-not (and (integer? (get requirements key))
+                         (pos? (get requirements key)))
+            (usage! :invalid-law-coverage-count
+                    {:law law :requirement key})))
+        (when (contains? requirements :max-discard-ratio)
+          (let [ratio (:max-discard-ratio requirements)]
+            (when-not (and (number? ratio)
+                           (<= 0.0 (double ratio) 1.0)
+                           (< ##-Inf (double ratio) ##Inf))
+              (usage! :invalid-discard-ratio {:law law})))))))
   (when-not (map? (get opts :run-options {}))
     (usage! :invalid-run-options {}))
   (when-not (map? (get opts :backend-options {}))
@@ -71,6 +101,23 @@
                (not (integer? (:seed run-options))))
       (usage! :invalid-seed {:seed (:seed run-options)})))
   opts)
+
+(defn- checked-law-coverage [plan coverage]
+  (let [by-law (into {} (map (juxt :id identity)) (:laws plan))]
+    (doseq [[law requirements] coverage
+            :let [logic (get-in by-law [law :logic :kind])]]
+      (when (and (= :unconditional logic)
+                 (some #(contains? requirements %)
+                       [:min-hypothesis-true :min-hypothesis-false
+                        :max-discard-ratio]))
+        (usage! :inapplicable-law-coverage
+                {:law law :logic logic
+                 :options (vec (sort-by str
+                                        (filter #(contains? requirements %)
+                                                [:min-hypothesis-true
+                                                 :min-hypothesis-false
+                                                 :max-discard-ratio])))})))
+    coverage))
 
 (defn- checked-domains [plan domains]
   (let [law-ids (mapv :id (:laws plan))
@@ -139,7 +186,66 @@
 (defn- quick-check [test-cases property options]
   (apply tc/quick-check test-cases property (mapcat identity options)))
 
-(defn- test-check-law [plan-law domains run-options backend-options capabilities]
+(defn- empty-path-counts []
+  {:hypothesis-true 0 :hypothesis-false 0 :unconditional 0
+   :conclusion-passed 0 :conclusion-failed 0})
+
+(defn- observe-verdict [counts {:keys [result path]}]
+  (cond-> (update counts path (fnil inc 0))
+    (not= :hypothesis-false path)
+    (update (if (= :fail result) :conclusion-failed :conclusion-passed)
+            (fnil inc 0))))
+
+(defn- coverage-verdict [law logic counts requirements confirmed?]
+  (let [conclusion-checks (+ (:conclusion-passed counts)
+                             (:conclusion-failed counts))
+        total (+ (:hypothesis-true counts) (:hypothesis-false counts))
+        discard-ratio (when (pos? total)
+                        (/ (double (:hypothesis-false counts)) total))
+        actual {:hypothesis-true (:hypothesis-true counts)
+                :hypothesis-false (:hypothesis-false counts)
+                :conclusion-checks conclusion-checks
+                :conclusion-passed (:conclusion-passed counts)
+                :conclusion-failed (:conclusion-failed counts)
+                :discard-ratio discard-ratio}
+        checks
+        (mapv
+         (fn [[key expected]]
+           (let [[actual-key comparison]
+                 (case key
+                   :min-hypothesis-true [:hypothesis-true >=]
+                   :min-hypothesis-false [:hypothesis-false >=]
+                   :min-conclusion-checks [:conclusion-checks >=]
+                   :max-discard-ratio [:discard-ratio <=])
+                 observed (get actual actual-key)
+                 passed? (and (some? observed) (comparison observed expected))]
+             {:requirement key :expected expected :actual observed
+              :passed? (boolean passed?)}))
+         (sort-by key requirements))]
+    {:law law
+     :logic logic
+     :scope :generation-only
+     :confirmed? (boolean confirmed?)
+     :counts actual
+     :requirements requirements
+     :checks checks
+     :passed? (and confirmed? (every? :passed? checks))}))
+
+(defn- test-check-coverage [plan-law generators test-cases options requirements]
+  (let [counts (atom (empty-path-counts))
+        property (prop/for-all* generators
+                   (fn [& values]
+                     (swap! counts observe-verdict
+                            ((:evaluate! plan-law) (vec values)))
+                     true))
+        result (quick-check test-cases property options)
+        confirmed? (and (true? (:pass? result))
+                        (= test-cases (:num-tests result)))]
+    (coverage-verdict (:id plan-law) (get-in plan-law [:logic :kind])
+                      @counts requirements confirmed?)))
+
+(defn- test-check-law [plan-law domains run-options backend-options
+                       capabilities requirements]
   (let [{:keys [generator validate]} capabilities
         generators (mapv #(generator (:schema %)) domains)
         property (prop/for-all* generators
@@ -151,13 +257,18 @@
                   (contains? run-options :seed)
                   (assoc :seed (:seed run-options)))
         result (quick-check test-cases property options)
-        ok (true? (:pass? result))]
+        coverage (when requirements
+                   (test-check-coverage plan-law generators test-cases
+                                        options requirements))
+        ok (and (true? (:pass? result))
+                (or (nil? coverage) (:passed? coverage)))]
     (cond-> {:law (:id plan-law)
              :ok ok
              :status (if ok :passed :failed)
              :cases (:num-tests result)
              :seed (:seed result)}
-      (not ok)
+      coverage (assoc :law-coverage coverage)
+      (not (:pass? result))
       (assoc
        :failure
        (let [values (vec (or (get-in result [:shrunk :smallest])
@@ -174,7 +285,9 @@
                                      (get compiled (:id plan-law))
                                      (:run-options opts)
                                      (:backend-options opts)
-                                     capabilities))
+                                     capabilities
+                                     (get (:law-coverage opts)
+                                          (:id plan-law))))
                    (:laws plan))
         ok (every? :ok runs)]
     {:ok ok
@@ -209,7 +322,9 @@
                   :input-generators input-generators
                   :run-options (merge (:run-options opts)
                                       (:backend-options opts))}
-           (contains? opts :target) (assoc :target (:target opts))))
+           (contains? opts :target) (assoc :target (:target opts))
+           (contains? opts :law-coverage)
+           (assoc :law-coverage (:law-coverage opts))))
         runs (mapv (fn [run]
                      (let [failure (hegel-failure
                                     run (get compiled (:law run)) validate)]
@@ -217,6 +332,9 @@
                                 :ok (:ok run)
                                 :status (:status run)
                                 :seed (get-in run [:result :seed])}
+                         (:law-coverage run)
+                         (assoc :law-coverage
+                                (dissoc (:law-coverage run) :result))
                          failure (assoc :failure failure))))
                    (:runs backend-report))]
     {:ok (:ok backend-report)
@@ -232,7 +350,10 @@
 
     {'roundtrips {'user {:malli User}}}
 
-  Portable `:run-options` are `:test-cases` and `:seed`; opaque
+  Portable `:run-options` are `:test-cases` and `:seed`. Optional
+  `:law-coverage` sets backend-independent semantic-path requirements such as
+  `:min-hypothesis-true`; coverage uses a separate generation-only run so
+  shrinking cannot inflate its counts. Opaque
   `:backend-options` are forwarded to the selected runner. The returned Writ
   envelope has a common verdict and per-law summaries plus `:backend-report`
   for runner-specific replay and diagnostics. A generated pass is evidence,
@@ -243,6 +364,7 @@
     (usage! :invalid-spec {:spec spec-ns}))
   (let [plan (spec/law-execution-plan
               spec-ns (select-keys opts [:target :laws]))
+        _ (checked-law-coverage plan (:law-coverage opts))
         compiled (checked-domains plan (:domains opts))
         result (case (:backend opts)
                  :test-check (test-check-laws plan compiled opts)

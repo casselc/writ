@@ -156,6 +156,8 @@ Malli and select either stock test.check or jolt-hegel at the call site:
   :domains
   {'reservation-is-idempotent
    {'reservation {:malli Reservation}}}
+  :law-coverage
+  {'reservation-is-idempotent {:min-conclusion-checks 100}}
   :run-options {:test-cases 500 :seed 20261224}})
 ```
 
@@ -172,6 +174,21 @@ uses Malli's normal JVM generator stack. The `:hegel` backend resolves
 `hegel.malli/generator`, so the same schema can drive native generation on
 Jolt without loading Malli's test.check adapter. A generated pass remains
 evidence rather than proof.
+
+For implications, portable `:law-coverage` requirements can demand true and
+false hypotheses, real conclusion checks, or a maximum discard ratio. Both
+backends report the same semantic counts. Coverage is collected in a separate
+generation-only pass, so shrinking and replay cannot make a vacuous domain
+look adequate:
+
+```clojure
+{:law-coverage
+ {'only-a-reserved-order-is-charged
+  {:min-hypothesis-true 10
+   :min-hypothesis-false 5
+   :min-conclusion-checks 10
+   :max-discard-ratio 0.9}}}
+```
 
 ### Optional generated law checking
 
