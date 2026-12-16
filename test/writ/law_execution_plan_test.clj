@@ -1,8 +1,11 @@
 (ns writ.law-execution-plan-test
   (:require [clojure.test :refer [deftest is testing]]
             [writ.spec :as spec]
+            [writ.spec-demo.kernel-laws :as kernel-laws]
             [writ.spec-demo.kernel-laws-spec]
-            [writ.spec-demo.sign-spec]))
+            [writ.spec-demo.ping-spec]
+            [writ.spec-demo.sign-spec]
+            [writ.spec-demo.tree-spec]))
 
 (defn- error-of [f]
   (try (f) nil (catch Throwable error error)))
@@ -12,13 +15,64 @@
               'writ.spec-demo.kernel-laws-spec
               {:laws ['add-commutes]})
         law (first (:laws plan))]
-    (is (= 1 (:writ/law-execution-plan plan)))
+    (is (= 2 (:writ/law-execution-plan plan)))
     (is (= 'writ.spec-demo.kernel-laws-spec (:spec plan)))
     (is (= 'writ.spec-demo.kernel-laws (:target plan)))
+    (is (= {} (:types plan)))
     (is (= 'add-commutes (:id law)))
     (is (= [{:name 'a :type 'Int} {:name 'b :type 'Int}]
            (:bindings law)))
-    (is (= {:result :pass} ((:evaluate! law) [2 -7])))))
+    (is (= {:kind :unconditional} (:logic law)))
+    (is (= {:result :pass :path :unconditional}
+           ((:evaluate! law) [2 -7])))))
+
+(deftest data-descriptors-are-reachable-stable-and-recursive
+  (let [shape-plan
+        (spec/law-execution-plan
+         'writ.spec-demo.kernel-laws-spec
+         {:laws ['an-area-is-not-negative]})
+        tree-plan
+        (spec/law-execution-plan
+         'writ.spec-demo.tree-spec
+         {:laws ['size-counts]})
+        nested-plan
+        (spec/law-execution-plan
+         'writ.spec-demo.ping-spec
+         {:laws ['a-tree-is-one-more-than-its-forest]})]
+    (is (= {'Shape
+            {:kind :data
+             :parameters []
+             :constructors [{:tag :circle :fields ['Nat]}
+                            {:tag :rect :fields ['Nat 'Nat]}]}}
+           (:types shape-plan)))
+    (is (= {'Tree
+            {:kind :data
+             :parameters []
+             :constructors [{:tag :Leaf :fields []}
+                            {:tag :Node :fields ['Tree 'Nat 'Tree]}]}}
+           (:types tree-plan)))
+    (is (= {'Tree
+            {:kind :data
+             :parameters []
+             :constructors [{:tag :node :fields ['(List Tree)]}]}}
+           (:types nested-plan)))
+    (is (= (:types tree-plan)
+           (read-string (pr-str (:types tree-plan)))))))
+
+(deftest implication-verdicts-identify-the-semantic-path
+  (let [plan (spec/law-execution-plan
+              'writ.spec-demo.kernel-laws-spec
+              {:laws ['clamp-stays-in-range]})
+        law (first (:laws plan))
+        evaluate! (:evaluate! law)]
+    (is (= {:kind :implication} (:logic law)))
+    (is (= {:result :pass :path :hypothesis-true}
+           (evaluate! [0 -1 1])))
+    (is (= {:result :discard :path :hypothesis-false}
+           (evaluate! [0 1 -1])))
+    (with-redefs [kernel-laws/clamp (fn [_ _ _] 100)]
+      (is (= :hypothesis-true (:path (evaluate! [0 -1 1]))))
+      (is (= :fail (:result (evaluate! [0 -1 1])))))))
 
 (deftest generated-values-are-checked-before-the-target-runs
   (let [plan (spec/law-execution-plan

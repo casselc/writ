@@ -605,7 +605,85 @@
       (law-plan-usage! :duplicate-laws {:laws selected})))
   opts)
 
-(defn- law-case-evaluator [ctx tenv law-name bindings body]
+(defn- data-type-names
+  "The named data declarations mentioned by portable type form `t`.
+
+  Type parameters in `bound` are declaration-local names, not references to
+  other declarations. Record keys likewise describe fields rather than types."
+  [tenv bound t]
+  (cond
+    (symbol? t)
+    (if (and (not (contains? bound t))
+             (map? (get tenv t))
+             (map? (:ctors (get tenv t)))
+             (not (:tvar (get tenv t))))
+      #{t}
+      #{})
+
+    (map? t)
+    (into #{} (mapcat #(data-type-names tenv bound %) (vals t)))
+
+    (coll? t)
+    (into #{} (mapcat #(data-type-names tenv bound %) t))
+
+    :else #{}))
+
+(defn- constructor-descriptor [ctor {:keys [fields]}]
+  {:tag (keyword (name ctor))
+   :fields (vec fields)})
+
+(defn- data-descriptor [{:keys [params ctors]}]
+  {:kind :data
+   :parameters (vec params)
+   :constructors (mapv (fn [[ctor details]]
+                         (constructor-descriptor ctor details))
+                       (sort-by (comp str key) ctors))})
+
+(defn- law-type-descriptors
+  "Pure descriptors for named data reachable from the selected binders.
+
+  Only reachable declarations are exported. Their constructor fields are
+  retained as Writ type forms, so recursive and parameterized declarations do
+  not need a second generator language. Ordering is stable for reproducible
+  inspection; the execution plan itself remains ephemeral because it also
+  contains callbacks."
+  [tenv laws]
+  (let [roots (into #{}
+                    (mapcat (fn [{:keys [bindings]}]
+                              (mapcat #(data-type-names tenv #{} (:type %))
+                                      bindings)))
+                    laws)]
+    (loop [pending (vec (sort-by str roots))
+           seen #{}
+           descriptors (sorted-map-by #(compare (pr-str %1) (pr-str %2)))]
+      (if-let [name (first pending)]
+        (if (contains? seen name)
+          (recur (subvec pending 1) seen descriptors)
+          (let [{:keys [params ctors] :as declaration} (get tenv name)
+                referenced (into #{}
+                                 (mapcat (fn [[_ {:keys [fields]}]]
+                                           (mapcat #(data-type-names
+                                                     tenv (set params) %)
+                                                   fields)))
+                                 ctors)]
+            (recur (into (subvec pending 1)
+                         (sort-by str (remove seen referenced)))
+                   (conj seen name)
+                   (assoc descriptors name
+                          (data-descriptor declaration)))))
+        descriptors))))
+
+(defn- law-logic [body]
+  {:kind (if (head? body "=>") :implication :unconditional)})
+
+(defn- verdict-path [logic result]
+  (case (:kind logic)
+    :implication (if (= :discard result)
+                   :hypothesis-false
+                   :hypothesis-true)
+    :unconditional :unconditional))
+
+(defn- law-case-evaluator [ctx tenv law-name bindings body logic]
   (let [vars (mapv first bindings)
         types (mapv second bindings)]
     (fn [values]
@@ -619,17 +697,20 @@
           ;; declared type without copying the value into an integration error.
           (law-plan-usage! :binding-outside-type
                            {:law law-name :index index :declared-type type})))
-      (laws/holds (assoc ctx :vars vars) body (zipmap vars values)))))
+      (let [verdict (laws/holds (assoc ctx :vars vars) body
+                                (zipmap vars values))]
+        (assoc verdict :path (verdict-path logic (:result verdict)))))))
 
 (defn law-execution-plan
   "Build an ephemeral plan for an external generated-law runner.
 
   Options require a non-empty vector of exact law names under `:laws`; `:target`
-  may select an alternate implementation namespace. Version 1 supports
+  may select an alternate implementation namespace. Version 2 supports
   universal laws whose remaining body contains no nested quantifier. Writ owns
-  qualification, type conformance and proposition evaluation. The `:evaluate!`
-  callbacks accept one vector of binding values and return Writ's
-  `{:result :pass|:fail|:discard ...}` verdict.
+  qualification, type conformance and proposition evaluation. Version 2 adds
+  pure descriptors under `:types`, and per-law `:logic` plus a semantic `:path`
+  on evaluator verdicts. The `:evaluate!` callbacks accept one vector of
+  binding values and return Writ's `{:result :pass|:fail|:discard ...}` verdict.
 
   The plan contains executable callbacks and is deliberately not portable
   evidence. Integrations must not serialize it or describe a generated pass as
@@ -659,27 +740,32 @@
           (law-plan-usage! :unknown-laws
                            {:laws unknown
                             :known (vec (sort-by str (keys by-name)))}))
-        {:writ/law-execution-plan 1
-         :spec spec-ns
-         :target target
-         :laws
-         (mapv
-          (fn [law-name]
-            (let [law (get by-name law-name)
-                  qp (qualified-prop st law)
-                  [bindings body] (laws/leading-foralls qp)]
-              (when (:lemma law)
-                (law-plan-usage! :lemma-unsupported {:law law-name}))
-              (when (empty? bindings)
-                (law-plan-usage! :unquantified-law {:law law-name}))
-              (when (some prop/quant? (tree-seq coll? seq body))
-                (law-plan-usage! :nested-quantifier {:law law-name}))
-              {:id law-name
-               :bindings (mapv (fn [[name type]] {:name name :type type})
-                               bindings)
-               :evaluate! (law-case-evaluator ctx (:tenv st) law-name
-                                              bindings body)}))
-          selected)}))))
+        (let [laws
+              (mapv
+               (fn [law-name]
+                 (let [law (get by-name law-name)
+                       qp (qualified-prop st law)
+                       [bindings body] (laws/leading-foralls qp)
+                       logic (law-logic body)]
+                   (when (:lemma law)
+                     (law-plan-usage! :lemma-unsupported {:law law-name}))
+                   (when (empty? bindings)
+                     (law-plan-usage! :unquantified-law {:law law-name}))
+                   (when (some prop/quant? (tree-seq coll? seq body))
+                     (law-plan-usage! :nested-quantifier {:law law-name}))
+                   {:id law-name
+                    :bindings (mapv (fn [[name type]]
+                                      {:name name :type type})
+                                    bindings)
+                    :logic logic
+                    :evaluate! (law-case-evaluator
+                                ctx (:tenv st) law-name bindings body logic)}))
+               selected)]
+          {:writ/law-execution-plan 2
+           :spec spec-ns
+           :target target
+           :types (law-type-descriptors (:tenv st) laws)
+           :laws laws})))))
 
 (defn- termination-first
   "The laws' results, the generated termination laws tried first: they
