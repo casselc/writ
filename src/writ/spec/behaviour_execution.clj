@@ -43,10 +43,9 @@
 
           :else
           (let [report (first (recorded/check-runs entry [candidate]))
-                complete? (and (= :ok (:status report))
-                               (empty? (:unchecked report)))]
-            {:result (if complete? :pass :fail)
-             :status (if complete? :ok (:status report))
+                conforms? (= :ok (:status report))]
+            {:result (if conforms? :pass :fail)
+             :status (:status report)
              :report report}))))))
 
 (defn behaviour-execution-plan
@@ -54,9 +53,11 @@
 
   `:input` and the graph descriptor are inert data. `:check!` accepts the
   generated input and a complete `writ.trace`, and returns a pass/fail verdict.
-  It rejects traces for another input and treats unchecked value laws as a
-  failure, so a generated run cannot pass vacuously. `:target` may select an
-  alternate implementation while preserving the registered specification."
+  It rejects traces for another input. Effectful source replay limitations stay
+  visible under the returned report's `:unchecked`; they do not invalidate an
+  independently observed run whose graph, temporal patterns, and retained value
+  laws conform. `:target` may select an alternate implementation while
+  preserving the registered specification."
   ([spec-ns] (behaviour-execution-plan spec-ns {}))
   ([spec-ns opts]
    (checked-options opts)

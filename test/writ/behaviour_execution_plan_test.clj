@@ -1,6 +1,7 @@
 (ns writ.behaviour-execution-plan-test
   (:require [clojure.test :refer [deftest is]]
             [writ.spec :as spec]
+            [writ.spec.recorded :as recorded]
             [writ.spec-demo.counter-spec]
             [writ.spec-demo.ticket-desk-spec]
             [writ.trace :as trace]))
@@ -38,6 +39,17 @@
            (:status ((:check! plan) (assoc input :seat 8) good-run))))
     (is (= :invalid-trace
            (:status ((:check! plan) input (assoc good-run :loop 99)))))))
+
+(deftest effectful-source-replay-limitations-remain-visible-without-rejecting-the-run
+  (let [plan (spec/behaviour-execution-plan
+              'writ.spec-demo.ticket-desk-spec)
+        warning "step replay has external effects"
+        verdict (with-redefs [recorded/check-runs
+                              (fn [_ _]
+                                [{:status :ok :unchecked [warning]}])]
+                  ((:check! plan) input good-run))]
+    (is (= :pass (:result verdict)))
+    (is (= [warning] (get-in verdict [:report :unchecked])))))
 
 (deftest only-behaviour-specs-have-whole-run-plans
   (let [error (error-of #(spec/behaviour-execution-plan

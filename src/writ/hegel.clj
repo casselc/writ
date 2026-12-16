@@ -373,8 +373,9 @@
   Hegel `:input-generator` can replace that derivation. `:run-options` are
   ordinary Hegel options and `:target` selects an alternate implementation.
 
-  Writ owns run conformance and refuses incomplete value-law evidence. Hegel
-  owns generation, shrinking, replay, and lifecycle. The report is generated
+  Writ owns run conformance; effectful source-replay limitations remain visible
+  as `:unchecked` evidence in a failure verdict or direct plan result. Hegel owns
+  generation, shrinking, replay, and lifecycle. The report is generated
   evidence, not a proof."
   [spec-ns opts]
   (checked-behaviour-opts opts)
