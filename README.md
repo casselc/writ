@@ -112,6 +112,27 @@ For a mixed type-state graph, `:operations` selects complete operation groups:
 The result records omitted operations as partial generated evidence. Selection
 never turns an unsupported edge into a claim that it was tested.
 
+Operations with generated non-state arguments require explicit Hegel
+generators. Vectors follow the operation's non-state argument order; Writ uses
+the declared state position when it assembles the actual call:
+
+```clojure
+(require '[hegel.generator :as g])
+
+(hegel/explore
+ 'my.counter-spec
+ {:graph 'counter
+  :kind :type-state
+  :argument-generators
+  {'add-left  [(g/integer -10 10)]
+   'add-right [(g/integer -10 10)]}})
+```
+
+Generators are explicit because broad Writ types such as `Any` do not imply a
+useful command domain. Hegel owns drawing, shrinking, and replay; Writ retains
+argument placement, target invocation, and landing classification. The
+generators are not included in returned evidence or journals.
+
 The integration is lazy: requiring or running ordinary Writ does not load
 jolt-hegel or its native engine. Supported type-state graphs keep refinement
 classification and target execution inside Writ; value-state graphs use their

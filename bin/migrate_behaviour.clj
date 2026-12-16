@@ -205,7 +205,17 @@
 (defn migrate
   "[text todos]: spec text s rewritten, and what it could not rewrite."
   [s0]
-  (let [s (migrate-graph s0)
+  (let [source-forms (mapv (fn [[a b]] (read-string (subs s0 a b)))
+                           (form-spans s0))
+        old-state-graphs
+        (filterv #(and (= 'graph (head %))
+                       (map? (nth % 2 nil))
+                       (contains? (nth % 2) :edges))
+                 source-forms)]
+    (if (< 1 (count old-state-graphs))
+      [s0 [(str "the file has " (count old-state-graphs)
+                " retired state graphs; current Writ permits one type-state graph per namespace, so split the namespace before migrating")]]
+      (let [s (migrate-graph s0)
         spans (form-spans s)
         forms (mapv (fn [[a b]] [a b (read-string (subs s a b))]) spans)
         fs (map #(nth % 2) forms)
@@ -268,7 +278,7 @@
         edits (sort-by first > (keep edit forms))
         _ (when (and (seq tested) (not-any? #(type-graph? (nth % 2)) forms)) (swap! used conj 'graph))
         t (reduce (fn [s [a b t]] (str (subs s 0 a) t (subs s b))) s edits)]
-    [(if (seq edits) (refer-vector t @used) t) @todos]))
+        [(if (seq edits) (refer-vector t @used) t) @todos]))))
 
 (defn -main [& paths]
   (doseq [p paths]

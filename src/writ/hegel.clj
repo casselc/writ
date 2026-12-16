@@ -18,7 +18,8 @@
 (defn- checked-opts [opts]
   (when-not (map? opts)
     (usage! :invalid-options {:options opts}))
-  (when-let [unknown (seq (remove #{:graph :kind :target :operations :run-options
+  (when-let [unknown (seq (remove #{:graph :kind :target :operations
+                                    :argument-generators :run-options
                                     :journal-options :coverage?}
                                   (keys opts)))]
     (usage! :unknown-options {:options (vec (sort-by pr-str unknown))}))
@@ -36,6 +37,13 @@
         (usage! :invalid-operations {:operations operations}))
       (when-not (= (count operations) (count (distinct operations)))
         (usage! :duplicate-operations {:operations operations}))))
+  (when (contains? opts :argument-generators)
+    (let [generators (:argument-generators opts)]
+      (when-not (and (map? generators)
+                     (every? symbol? (keys generators))
+                     (every? vector? (vals generators)))
+        (usage! :invalid-argument-generators
+                {:argument-generators generators}))))
   (when-not (map? (get opts :run-options {}))
     (usage! :invalid-run-options {}))
   (when-not (map? (get opts :journal-options {}))
@@ -124,8 +132,10 @@
   "Explore one supported Writ type-state or value-state graph with jolt-hegel.
 
   Options are `:graph`, `:kind` (`:type-state` or `:value-state`), `:target`,
-  type-state `:operations`, Hegel `:run-options`, journal options under
-  `:journal-options`, and `:coverage?` (default true). Writ supplies a default
+  type-state `:operations`, opaque Hegel generators under
+  `:argument-generators` keyed by operation symbol, Hegel `:run-options`,
+  journal options under `:journal-options`, and `:coverage?` (default true).
+  Writ supplies a default
   obligation requiring at least one application in at least one case for every
   grouped operation unless the caller supplies `:stateful-coverage` or disables
   it.
@@ -148,17 +158,25 @@
          _ (when (and (= :value-state kind) (contains? opts :operations))
              (usage! :unsupported-operation-selection
                      {:graph (:id graph) :kind kind}))
+         _ (when (and (= :value-state kind)
+                      (contains? opts :argument-generators))
+             (usage! :unsupported-argument-generators
+                     {:graph (:id graph) :kind kind}))
          ;; Resolve the optional backend before Writ evaluates a type-state
          ;; start form or resolves executable target Vars for the plan.
          {:keys [compile compile-value run-test! journal-run!]} (resolve-backend)
          compiled
          (case kind
            :type-state
-           (compile (explorer/state-graph-explorer-plan
-                     spec-ns (cond-> {:graph (:id graph)
-                                      :target (:target descriptor)}
-                               (contains? opts :operations)
-                               (assoc :operations (:operations opts)))))
+           (let [plan (explorer/state-graph-explorer-plan
+                       spec-ns (cond-> {:graph (:id graph)
+                                        :target (:target descriptor)}
+                                 (contains? opts :operations)
+                                 (assoc :operations (:operations opts))))]
+             (if (contains? opts :argument-generators)
+               (compile plan {:argument-generators
+                              (:argument-generators opts)})
+               (compile plan)))
            :value-state
            (compile-value descriptor {:graph (:id graph)
                                       :resolve-operation resolve-operation})

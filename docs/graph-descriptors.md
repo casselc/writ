@@ -85,6 +85,18 @@ block the run, but provenance marks the evidence partial. Unknown, duplicate,
 unsupported, or unreachable selections fail before target resolution or start
 evaluation. Value-state graphs reject `:operations` because their rules model
 events rather than independently selectable target operations.
+
+Generated non-state arguments use explorer-plan version 3. Supply
+`:argument-generators` as a map from operation symbols to vectors of Hegel
+generators, aligned with the operation descriptor's `:arguments` vector. Writ
+inserts the current state value at `:state-position`, invokes the target, and
+classifies its landing. Hegel draws and shrinks only the supplied values.
+Missing, extra, incorrectly sized, or non-generator entries fail before any
+target callback runs. A generated value outside its Writ-declared type is also
+a configuration error before target invocation; the value is not retained in
+error data. Fixed arguments remain unsupported. Value-state graphs reject this
+option.
+
 By default, every grouped rule must be applied at least once in at least one
 case; this does not prove every source-state edge of a grouped operation ran.
 The Writ-owned envelope carries `:evidence :generated` and the unmodified Hegel
@@ -99,10 +111,11 @@ coverage, bounded journals, and confirmation. A generated pass is not a proof,
 an exhaustive path result, or a final-state reachability result; keep Writ's
 ordinary check enabled.
 
-Type-state version 1 rejects guards, cases, frames, actors, models,
-projections, invariants, extra arguments, and nonzero state positions before
-execution. Behaviour graphs remain whole-run graphs and are rejected by this
-stepwise façade.
+Type-state versions 1 and 2 retain their unary callback contract. Version 3
+supports caller-generated arguments and arbitrary valid state positions, but
+still rejects fixed arguments, guards, cases, frames, actors, models,
+projections, and invariants. Behaviour graphs remain whole-run graphs and are
+rejected by this stepwise façade.
 
 Writ does not install or configure jolt-hegel. Follow jolt-hegel's
 [installation guide](https://github.com/chucklehead-dev/jolt-hegel/blob/main/docs/INSTALLATION.md),

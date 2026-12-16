@@ -14,6 +14,7 @@
 
 (def ^:private plan-version 1)
 (def ^:private selected-plan-version 2)
+(def ^:private generated-arguments-plan-version 3)
 
 (defn- usage! [reason data]
   (throw (ex-info "cannot build Writ state-graph explorer plan"
@@ -58,20 +59,28 @@
              :fields (vec (sort-by pr-str
                                    (remove #{:id :from :operation :targets}
                                            (keys rule))))}))
-  (when-not (and (= :target (:kind operation))
-                 (= 1 (:arity operation))
-                 (zero? (:state-position operation))
-                 (empty? (:arguments operation)))
-    (usage! :unsupported-operation
-            {:rule (:id rule) :operation operation})))
+  (let [{:keys [kind arity state-position arguments]} operation]
+    (when-not (and (= :target kind)
+                   (integer? arity)
+                   (pos? arity)
+                   (integer? state-position)
+                   (<= 0 state-position)
+                   (< state-position arity)
+                   (vector? arguments)
+                   (= (dec arity) (count arguments))
+                   (every? #(= {:kind :generated :type (:type %)} %) arguments))
+      (usage! :unsupported-operation
+              {:rule (:id rule) :operation operation}))))
 
 (defn- supported-graph! [g selected? rules]
   (when-not (= :adapter-required (:execution g))
     (usage! :unsupported-execution {:execution (:execution g)}))
   (when-not (= #{:declarative} (:capabilities g))
     (usage! :unsupported-capabilities {:capabilities (:capabilities g)}))
-  (when (and (not selected?) (seq (:features g)))
-    (usage! :unsupported-features {:features (:features g)}))
+  (when (and (not selected?)
+             (seq (remove #{:generated-arguments} (:features g))))
+    (usage! :unsupported-features
+            {:features (set (remove #{:generated-arguments} (:features g)))}))
   (when (seq (:invariants g))
     (usage! :unsupported-invariants {:invariants (mapv :id (:invariants g))}))
   (when-not (and (vector? (:start g)) (= 2 (count (:start g))))
@@ -147,8 +156,15 @@
       (usage! :invalid-initial-value {:state state :value value}))
     {:state state :value value}))
 
+(defn- target-arguments [value state-position generated]
+  (let [generated (vec generated)]
+    (vec (concat (subvec generated 0 state-position)
+                 [value]
+                 (subvec generated state-position)))))
+
 (defn- apply-operation
-  [state-types tenv operation allowed rule-id {:keys [state value] :as current}]
+  [state-types tenv operation operation-shape allowed rule-id
+   {:keys [state value] :as current} generated]
   (when-not (and (map? current) (= #{:state :value} (set (keys current))))
     (usage! :invalid-current {:rule rule-id}))
   (let [types (into {} state-types)]
@@ -158,7 +174,20 @@
       (usage! :operation-not-eligible {:rule rule-id :state state}))
     (when-not (conforms? tenv (get types state) value)
       (usage! :current-value-outside-state {:rule rule-id :state state :value value}))
-    (let [actual (try (operation value)
+    (let [arguments (:arguments operation-shape)]
+      (when-not (and (vector? generated) (= (count arguments) (count generated)))
+        (usage! :invalid-generated-arguments
+                {:rule rule-id :expected (count arguments)}))
+      (doseq [[index argument value] (map vector (range) arguments generated)]
+        (when-not (conforms? tenv (:type argument) value)
+          (usage! :generated-argument-outside-type
+                  {:rule rule-id
+                   :argument index
+                   :declared-type (:type argument)})))
+      (let [actual (try (apply operation
+                               (target-arguments value
+                                                 (:state-position operation-shape)
+                                                 generated))
                       (catch Throwable error
                         (throw (ex-info "Writ explorer target operation threw"
                                         {:type ::target-threw
@@ -166,33 +195,35 @@
                                          :rule rule-id
                                          :from state}
                                         error))))
-          matches (state-matches state-types tenv actual)
-          allowed-states (get allowed state)
-          landing (first (filter (set matches) allowed-states))]
-      (if landing
-        {:state landing :value actual}
-        (throw (ex-info "Writ state-graph transition has an invalid landing"
-                        {:type ::invalid-landing
-                         :writ/error :invalid-landing
-                         :reason (if (seq matches) :disallowed-state :unclassified-value)
-                         :rule rule-id
-                         :from state
-                         :allowed allowed-states
-                         :matching-states matches
-                         :actual actual}))))))
+            matches (state-matches state-types tenv actual)
+            allowed-states (get allowed state)
+            landing (first (filter (set matches) allowed-states))]
+        (if landing
+          {:state landing :value actual}
+          (throw (ex-info "Writ state-graph transition has an invalid landing"
+                          {:type ::invalid-landing
+                           :writ/error :invalid-landing
+                           :reason (if (seq matches) :disallowed-state :unclassified-value)
+                           :rule rule-id
+                           :from state
+                           :allowed allowed-states
+                           :matching-states matches
+                           :actual actual})))))))
 
 (defn state-graph-explorer-plan
   "Build an ephemeral execution plan for one declarative type-state graph.
 
-  Version 1 intentionally accepts only unary target operations whose state is
-  their sole argument, with a concrete start and no guards, cases, frames,
-  actors, model, projections, extra arguments, or invariants.  Writ evaluates
-  the start and owns target invocation and landing classification; consumers
-  must not evaluate source forms from the accompanying descriptor.
+  Versions 1 and 2 retain the unary callback contract. Version 3 admits
+  generated non-state arguments and gives each rule callback the current state
+  plus a vector of already-drawn arguments. Writ still owns call ordering,
+  target invocation, and landing classification; consumers must not evaluate
+  source forms from the accompanying descriptor. Fixed arguments, guards,
+  cases, frames, actors, models, projections, and invariants remain unsupported.
 
-  `:operations` selects complete operation groups from a mixed graph. Selected
-  plans are version 2 and explicitly record omitted operations; unsupported
-  semantics on an omitted operation do not become exploration claims."
+  `:operations` selects complete operation groups from a mixed graph. Unary
+  selected plans are version 2; plans with generated arguments are version 3.
+  Both explicitly record omitted operations, whose unsupported semantics do
+  not become exploration claims."
   ([spec-ns] (state-graph-explorer-plan spec-ns {}))
   ([spec-ns opts]
    (checked-opts opts)
@@ -261,23 +292,32 @@
            runtime-entry (assoc entry :target target)
            tenv (fit/type-env-of runtime-entry spec-ns)
            initial (initial-state! spec-ns target tenv state-types (:start graph-data))
-           rules (mapv (fn [{:keys [resolved allowed] :as rule}]
-                         (-> rule
-                             (dissoc :resolved :allowed)
-                             (assoc :apply! (partial apply-operation state-types tenv
-                                                     resolved allowed (:id rule)))))
+           rules (mapv (fn [{:keys [resolved allowed operation] :as rule}]
+                         (let [invoke (partial apply-operation state-types tenv
+                                               resolved operation allowed (:id rule))]
+                           (-> rule
+                               (dissoc :resolved :allowed)
+                               (assoc :apply!
+                                      (if (seq (:arguments operation))
+                                        (fn [current generated]
+                                          (invoke current generated))
+                                        (fn [current]
+                                          (invoke current [])))))))
                        resolved-rules)]
-       (cond->
-        {:writ/state-graph-explorer-plan
-         (if (contains? opts :operations) selected-plan-version plan-version)
-         :descriptor descriptor
-         :graph (:id graph-data)
-         :initial initial
-         :max-steps (get-in graph-data [:testing :depth])
-         :states (set (map first state-types))
-         :rules rules}
-         (contains? opts :operations)
-         (assoc :selection
-                {:scope (if (seq (:omitted selection)) :partial :complete)
-                 :operations (:operations selection)
-                 :omitted (:omitted selection)}))))))
+       (let [generated? (some (comp seq :arguments :operation) rules)
+             version (cond generated? generated-arguments-plan-version
+                           (contains? opts :operations) selected-plan-version
+                           :else plan-version)]
+         (cond->
+           {:writ/state-graph-explorer-plan version
+            :descriptor descriptor
+            :graph (:id graph-data)
+            :initial initial
+            :max-steps (get-in graph-data [:testing :depth])
+            :states (set (map first state-types))
+            :rules rules}
+           (or generated? (contains? opts :operations))
+           (assoc :selection
+                  {:scope (if (seq (:omitted selection)) :partial :complete)
+                   :operations (:operations selection)
+                   :omitted (:omitted selection)})))))))

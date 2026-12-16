@@ -1,6 +1,7 @@
 (ns writ.hegel-test
   (:require [clojure.test :refer [deftest is testing]]
             [writ.hegel :as hegel]
+            [writ.spec-demo.argument-counter-spec]
             [writ.spec-demo.counter-spec]
             [writ.spec-demo.hatch-spec]
             [writ.spec-demo.turnstile-graph-spec]))
@@ -10,11 +11,17 @@
 
 (defn- fake-backend [seen result]
   {:compile
-   (fn [plan]
-     (swap! seen assoc :plan plan)
-     {:machine {:fake true :rules [{:name "step"}]}
-      :run-options {:stateful-step-count (:max-steps plan)}
-      :provenance {:source :writ/type-state :graph (:graph plan)}})
+   (fn
+     ([plan]
+      (swap! seen assoc :plan plan)
+      {:machine {:fake true :rules [{:name "step"}]}
+       :run-options {:stateful-step-count (:max-steps plan)}
+       :provenance {:source :writ/type-state :graph (:graph plan)}})
+     ([plan opts]
+      (swap! seen assoc :plan plan :compile-options opts)
+      {:machine {:fake true :rules [{:name "add-left"} {:name "add-right"}]}
+       :run-options {:stateful-step-count (:max-steps plan)}
+       :provenance {:source :writ/type-state :graph (:graph plan)}}))
    :compile-value
    (fn [descriptor opts]
      (swap! seen assoc :descriptor descriptor :value-options opts)
@@ -106,6 +113,40 @@
            (get-in @seen [:plan :selection])))
     (is (= #{"open-hatch" "close-hatch"}
            (set (map :id (get-in @seen [:plan :rules])))))))
+
+(deftest generated-argument-options-reach-only-the-type-state-compiler
+  (let [seen (atom {})
+        left-generator (Object.)
+        right-generator (Object.)
+        generators {'add-left [left-generator]
+                    'add-right [right-generator]}
+        report
+        (with-backend
+          (fake-backend seen {:passed? true :status :passed})
+          #(hegel/explore 'writ.spec-demo.argument-counter-spec
+                          {:kind :type-state
+                           :argument-generators generators}))]
+    (is (:ok report))
+    (is (= 3 (get-in @seen [:plan :writ/state-graph-explorer-plan])))
+    (is (= {:argument-generators generators} (:compile-options @seen)))
+    (is (not (contains? report :argument-generators))))
+  (let [resolved? (atom false)
+        error (with-resolver
+                (fn [] (reset! resolved? true))
+                #(error-of (fn []
+                             (hegel/explore
+                              'writ.spec-demo.argument-counter-spec
+                              {:argument-generators {:not-a-symbol []}}))))]
+    (is (= :invalid-argument-generators (:reason (ex-data error))))
+    (is (false? @resolved?)))
+  (let [error (with-backend
+                (fake-backend (atom {}) {:passed? true :status :passed})
+                #(error-of
+                  (fn []
+                    (hegel/explore 'writ.spec-demo.turnstile-graph-spec
+                                   {:kind :value-state
+                                    :argument-generators {'step []}}))))]
+    (is (= :unsupported-argument-generators (:reason (ex-data error))))))
 
 (deftest caller-coverage-is-preserved-and-defaults-can-be-disabled
   (let [supplied {:rules {"step" {:min-applied 23}}}

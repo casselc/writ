@@ -1,6 +1,8 @@
 (ns writ.state-graph-explorer-test
   (:require [clojure.test :refer [deftest is testing]]
             [writ.spec :as spec]
+            [writ.spec-demo.argument-counter :as argument-counter]
+            [writ.spec-demo.argument-counter-spec]
             [writ.spec-demo.climb-spec]
             [writ.spec-demo.counter :as counter]
             [writ.spec-demo.counter-drift]
@@ -74,6 +76,41 @@
     (is (= "step" (:rule (ex-data error))))
     (is (identical? cause (ex-cause error)))
     (is (not (contains? (ex-data error) :secret)))))
+
+(deftest generated-argument-plans-preserve-call-order-and-classification
+  (let [plan (spec/state-graph-explorer-plan
+              'writ.spec-demo.argument-counter-spec)
+        by-id (into {} (map (juxt :id identity)) (:rules plan))]
+    (is (= 3 (:writ/state-graph-explorer-plan plan)))
+    (is (= {:scope :complete
+            :operations ['add-left 'add-right]
+            :omitted []}
+           (:selection plan)))
+    (is (= {:state :count :value [:Count 3]}
+           ((:apply! (by-id "add-left")) (:initial plan) [3])))
+    (is (= {:state :count :value [:Count 4]}
+           ((:apply! (by-id "add-right")) (:initial plan) [4])))
+    (let [error (error-of #((:apply! (by-id "add-left")) (:initial plan) []))]
+      (is (:writ/usage-error? (ex-data error)))
+      (is (= :invalid-generated-arguments (:reason (ex-data error)))))
+    (let [calls (atom 0)
+          error (with-redefs [argument-counter/add-left
+                              (fn [& _] (swap! calls inc))]
+                  (error-of #((:apply! (by-id "add-left"))
+                              (:initial plan) ["not-an-int"])))]
+      (is (:writ/usage-error? (ex-data error)))
+      (is (= :generated-argument-outside-type (:reason (ex-data error))))
+      (is (= 0 (:argument (ex-data error))))
+      (is (= 'Int (:declared-type (ex-data error))))
+      (is (not (contains? (ex-data error) :value)))
+      (is (zero? @calls)))
+    (let [cause (ex-info "argument target failed" {:private true})
+          error (with-redefs [argument-counter/add-left
+                              (fn [& _] (throw cause))]
+                  (error-of #((:apply! (by-id "add-left"))
+                              (:initial plan) [1])))]
+      (is (= :target-threw (:writ/error (ex-data error))))
+      (is (identical? cause (ex-cause error))))))
 
 (deftest malformed-current-state-never-invokes-the-target
   (let [plan (spec/state-graph-explorer-plan 'writ.spec-demo.counter-spec)
