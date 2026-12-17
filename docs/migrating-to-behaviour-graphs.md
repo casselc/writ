@@ -47,6 +47,33 @@ A behaviour spec, one whose `spec` gives `:in` or `:out`, has nothing to
 migrate: its `(graph step {...})` is already the new form, and the script
 leaves it alone.
 
+## Reserved type names
+
+Current Writ reserves its built-in type names. An older spec may therefore
+contain a refinement such as `(refine Unit ...)` that the current reader
+correctly rejects. The migration command does not guess a replacement: a
+type's name can affect its generated predicate, state name, law identifiers,
+proof hints, baselines, reports, and dependent specs.
+
+Instead, the command prints one TODO for each conflicting refinement and lists
+the top-level forms containing that symbol as review locations. Choose a name
+that describes the domain, update the actual type references, and review any
+derived identities. For example, Cognitive Hydraulics' similarity score uses:
+
+```clojure
+;; before
+(refine Unit [x Double] (<= 0.0 x 1.0))
+(ann similarity [State State -> Unit])
+
+;; after
+(refine SimilarityUnit [x Double] (<= 0.0 x 1.0))
+(ann similarity [State State -> SimilarityUnit])
+```
+
+Candidate forms may also contain the same symbol as quoted data, a local
+binding, or an ordinary value. They are listed so that a human can distinguish
+those cases; the script never performs a global replacement.
+
 ## A graph of types
 
 The graph whose states are types and whose steps are the anns is as it

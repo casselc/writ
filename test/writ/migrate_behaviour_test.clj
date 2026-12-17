@@ -99,3 +99,48 @@
                                 "(refine A [x Nat] true)\n(ann f [A Nat -> A] {:cases [{:when p? :to A} {:when q? :to A}]})\n"))]
     (is (= 1 (count todos)))
     (is (str/includes? t ";; TODO(migrate):") t)))
+
+(deftest reserved-refinement-names-get-an-actionable-nondestructive-todo
+  (let [source (str "(ns hyd.memory-spec (:require [writ.spec :refer [spec refine ann graph law]]))\n"
+                    "(spec hyd.memory)\n"
+                    ";; Unit in a comment is not a type reference.\n"
+                    "(def note \"Unit in a string\")\n"
+                    "(refine Unit [x Double] (<= 0.0 x 1.0))\n"
+                    "(ann similarity [State State -> Unit])\n"
+                    "(law quoted (= 'Unit 'Unit))\n"
+                    "(law local (let [Unit 1] (= Unit 1)))\n"
+                    "(graph memory {})\n")
+        [migrated todos] (migrate source)
+        todo (first todos)]
+    (is (= 1 (count todos)))
+    (is (str/includes? todo "`refine Unit`"))
+    (is (str/includes? todo "Choose a domain-specific type name"))
+    (is (str/includes? todo "(ann similarity ...)"))
+    (is (str/includes? todo "(law quoted ...)"))
+    (is (str/includes? todo "\n  line 6 (ann similarity ...)"))
+    (is (str/includes? todo "review each; no names were changed automatically"))
+    (is (str/includes? migrated "(refine Unit [x Double]"))
+    (is (str/includes? migrated ";; Unit in a comment"))
+    (is (str/includes? migrated "\"Unit in a string\""))
+    (is (str/includes? migrated "(law local (let [Unit 1] (= Unit 1)))"))
+    (is (str/includes? migrated "(graph {})") migrated)))
+
+(deftest built-in-type-constructors-are-reserved-too
+  (let [[migrated todos]
+        (migrate (str "(ns a.spec (:require [writ.spec :refer [spec refine]]))\n"
+                      "(spec a)\n"
+                      "(refine List [x Nat] true)\n"))]
+    (is (str/includes? migrated "(refine List [x Nat] true)"))
+    (is (= 1 (count todos)))
+    (is (str/includes? (first todos) "`refine List`"))))
+
+(deftest refinement-sugar-also-reports-reserved-type-names
+  (doseq [declaration ["(brand Unit Nat)"
+                       "(record-type Unit [x Nat])"]]
+    (let [[migrated todos]
+          (migrate (str "(ns a.spec (:require [writ.spec :refer [spec brand record-type]]))\n"
+                        "(spec a)\n"
+                        declaration "\n"))]
+      (is (str/includes? migrated declaration))
+      (is (= 1 (count todos)))
+      (is (str/includes? (first todos) "`Unit` is reserved")))))
