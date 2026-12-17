@@ -4,6 +4,11 @@
 
 ### Integrations
 
+- Generated law checks can use `{:domains {:from :writ}}` to compile common
+  Writ scalar, literal, collection, record, and directly recursive data types
+  independently through test.check or jolt-hegel. The portable profile records
+  declared-type provenance, does not load Malli, and rejects refinements or
+  unsupported recursion before either backend starts instead of widening them.
 - Writ's internal rewrite-rule, ground-term, and model qualifications can run
   from unchanged source through test.check (the default) or optional
   jolt-hegel. Select `WRIT_PROPERTY_BACKEND=hegel` before loading rewrite
@@ -11,7 +16,7 @@
 - Writ's optional interoperability CI now owns a real two-process contract for
   that seam. It compares semantic outcomes under test.check and jolt-hegel
   v0.11.0, including shrinking a bad rewrite to `1` versus `0` and exercising
-  both paths through a guarded law generated from shared Malli domains.
+  both paths through a guarded law generated from its declared Writ types.
 - Generated law checks now accept explicit `:target-mode :runtime` for
   external or otherwise unreadable implementations. Writ still owns the law,
   binding validation, and verdict, while provenance records that target source

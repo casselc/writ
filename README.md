@@ -141,10 +141,10 @@ shrinking, replay evidence, coverage, and bounded journals. See
 [Graph descriptors](docs/graph-descriptors.md#optional-jolt-hegel-exploration)
 for options, limits, and evidence semantics.
 
-### One Malli domain, selectable generated-law backend
+### One law domain, selectable generated-law backend
 
-`writ.generated` lets an application describe a law's binder domains once with
-Malli and select either stock test.check or jolt-hegel at the call site:
+`writ.generated` can derive common binder domains directly from the types in a
+Writ law, then run the law with either stock test.check or jolt-hegel:
 
 ```clojure
 (require '[writ.generated :as generated])
@@ -153,16 +153,31 @@ Malli and select either stock test.check or jolt-hegel at the call site:
  'my.shop-spec
  {:backend :test-check                 ; or :hegel
   :laws ['reservation-is-idempotent]
-  :domains
-  {'reservation-is-idempotent
-   {'reservation {:malli Reservation}}}
+  :domains {:from :writ}
   :law-coverage
   {'reservation-is-idempotent {:min-conclusion-checks 100}}
   :run-options {:test-cases 500 :seed 20261224}})
 ```
 
 Writ owns the selected law, binding order, target invocation, and verdict.
-Malli owns the value domain. The selected runner owns generation and shrinking.
+Each runner independently compiles the same declared Writ types and owns
+generation and shrinking. The portable structural profile supports Writ's
+common scalar and literal types, collections, records, and directly recursive
+data types. A refinement or unsupported recursive form is rejected with the
+binding and declared type; it is never silently widened or implemented as a
+starvation-prone filter.
+
+When an application needs a narrower or correlated domain, it can instead
+describe the law's binder domains once with Malli:
+
+```clojure
+{:domains
+ {'reservation-is-idempotent
+  {'reservation {:malli Reservation}}}}
+```
+
+In that form Malli owns the value domain. The selected runner still owns
+generation and shrinking.
 Every selected law must have either one domain per binder or one whole-binding
 domain, so a misspelled or silently unused schema is rejected before either
 optional integration loads.
@@ -170,11 +185,12 @@ The returned Writ envelope has the same top-level verdict and per-law summary
 for both backends; backend-specific replay and diagnostics remain available in
 `:backend-report`. Raw schemas and generator objects are not returned.
 
-The `:test-check` backend resolves `malli.generator/generator` and therefore
-uses Malli's normal JVM generator stack. The `:hegel` backend resolves
-`hegel.malli/generator`, so the same schema can drive native generation on
-Jolt without loading Malli's test.check adapter. A generated pass remains
-evidence rather than proof.
+For explicit Malli domains, the `:test-check` backend resolves
+`malli.generator/generator` and uses Malli's normal JVM generator stack. The
+`:hegel` backend resolves `hegel.malli/generator`, so the same schema can drive
+native generation on Jolt without loading Malli's test.check adapter. With
+`{:from :writ}`, neither backend loads Malli. A generated pass remains evidence
+rather than proof.
 
 When relationships are easier to express over the complete input, give the law
 one closed, symbol-keyed binding-map schema instead of one schema per binder:
