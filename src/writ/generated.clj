@@ -392,8 +392,9 @@
       (gen/recursive-gen branch leaf))))
 
 (defn- data-generator [types declared-type arguments stack]
-  (when-let [{:keys [parameters constructors]} (get types declared-type)]
-    (when (and (= (count parameters) (count arguments))
+  (when-let [{:keys [kind parameters constructors]} (get types declared-type)]
+    (when (and (= :data kind)
+               (= (count parameters) (count arguments))
                (not (contains? stack declared-type)))
       (let [substitution (zipmap parameters arguments)
             self-type (instantiated-type declared-type arguments)
@@ -412,6 +413,18 @@
                                       substitution leaf branches)
             leaf))))))
 
+(defn- refinement-generator [types declared-type arguments stack]
+  (when-let [{:keys [kind base generate]} (get types declared-type)]
+    (when (and (= :refinement kind)
+               (empty? arguments)
+               (not (contains? stack declared-type))
+               (= 'Double base)
+               (= :range (:kind generate)))
+      (gen/double* {:min (:min generate)
+                    :max (:max generate)
+                    :infinite? false
+                    :NaN? false}))))
+
 (defn- writ-type-generator [types type stack]
   (or (simple-writ-generator type)
       (when (or (keyword? type) (number? type) (string? type)
@@ -421,7 +434,8 @@
       (when (seq? type) (collection-generator types type stack))
       (let [[name arguments] (applied-type type)]
         (when (writ-simple-symbol? name)
-          (data-generator types name arguments stack)))))
+          (or (refinement-generator types name arguments stack)
+              (data-generator types name arguments stack))))))
 
 (defn- writ-law-generators [plan law domain]
   (let [generators
@@ -807,8 +821,10 @@
 
   Both backends then compile the same Writ type forms independently. This
   profile covers common scalar, literal, collection, record, and directly
-  recursive data shapes. Refinements and unsupported recursive forms require
-  explicit domains rather than a silent approximation.
+  recursive data shapes. A refinement over `Double` may declare a portable,
+  finite inclusive `{:generate {:kind :range :min ... :max ...}}` sampler;
+  it compiles directly or nested in data. Other refinements and unsupported
+  recursive forms require explicit domains rather than a silent approximation.
 
   A whole-binding schema is useful when one portable domain should govern the
   complete input. It does not make arbitrary relational Malli predicates

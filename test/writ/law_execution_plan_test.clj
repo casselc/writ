@@ -5,6 +5,7 @@
             [writ.spec-demo.kernel-laws :as kernel-laws]
             [writ.spec-demo.kernel-laws-spec]
             [writ.spec-demo.ping-spec]
+            [writ.spec-demo.refinement-domain-spec]
             [writ.spec-demo.runtime-target-spec]
             [writ.spec-demo.sign-spec]
             [writ.spec-demo.tally-spec]
@@ -12,6 +13,22 @@
 
 (defn- error-of [f]
   (try (f) nil (catch Throwable error error)))
+
+(deftest portable-refinement-generators-are-validated-while-expanding
+  (doseq [form
+          ['(writ.spec/refine Bad [x Double] true {})
+           '(writ.spec/refine Bad [x Int] true
+              {:generate {:kind :range :min 0 :max 1}})
+           '(writ.spec/refine Bad [x Double] true
+              {:generate {:kind :other :min 0.0 :max 1.0}})
+           '(writ.spec/refine Bad [x Double] true
+              {:generate {:kind :range :min ##NaN :max 1.0}})
+           '(writ.spec/refine Bad [x Double] true
+              {:generate {:kind :range :min 2.0 :max 1.0}})
+           '(writ.spec/refine Bad [x Double] true
+              {:build settle
+               :generate {:kind :range :min 0.0 :max 1.0}})]]
+    (is (thrown? Exception (macroexpand-1 form)) (pr-str form))))
 
 (deftest runtime-target-mode-is-explicit-and-source-unchecked
   (let [default-error
@@ -83,6 +100,30 @@
            (:types nested-plan)))
     (is (= (:types tree-plan)
            (read-string (pr-str (:types tree-plan)))))))
+
+(deftest generated-refinement-descriptors-use-plan-v3-and-nest-in-data
+  (let [direct (spec/law-execution-plan
+                'writ.spec-demo.refinement-domain-spec
+                {:laws ['priorities-round-trip]})
+        nested (spec/law-execution-plan
+                'writ.spec-demo.refinement-domain-spec
+                {:laws ['nested-priorities-retain-their-shape]})
+        outside (error-of
+                 #((get-in direct [:laws 0 :evaluate!]) [1001.0]))
+        descriptor {:kind :refinement
+                    :base 'Double
+                    :generate {:kind :range :min -1000.0 :max 1000.0}}]
+    (is (= 3 (:writ/law-execution-plan direct)))
+    (is (= {'Prio descriptor} (:types direct)))
+    (is (= 3 (:writ/law-execution-plan nested)))
+    (is (= descriptor (get-in nested [:types 'Prio])))
+    (is (= {:kind :data
+            :parameters []
+            :constructors [{:tag :Proposal :fields ['Prio]}]}
+           (get-in nested [:types 'Proposal])))
+    (is (= :binding-outside-type (:reason (ex-data outside))))
+    (is (= 'Prio (:declared-type (ex-data outside))))
+    (is (= (:types nested) (read-string (pr-str (:types nested)))))))
 
 (deftest implication-verdicts-identify-the-semantic-path
   (let [plan (spec/law-execution-plan

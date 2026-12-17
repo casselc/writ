@@ -77,6 +77,7 @@
             [writ.spec.fit :as fit]
             [writ.spec.instrument :as instrument]
             [writ.spec.report :as report]
+            [writ.spec.refinement :as refinement]
             [writ.spec.obligations :as obligations]
             [writ.spec.probe :as probe :refer [*flip-ties*]]
             [writ.spec.check :as check]
@@ -557,7 +558,13 @@
   A value a random one of the base type rarely meets -- a receipt whose
   total is the sum of its items -- is built rather than filtered for:
   (refine Receipt [r ...] pred {:build settle}) generates base values and
-  hands each to the spec's fn `settle`, which makes it one that meets pred."
+  hands each to the spec's fn `settle`, which makes it one that meets pred.
+
+  External generated-law runners can share a portable bounded Double sampler:
+  (refine Prio [x Double] (<= (abs x) 1000.0)
+    {:generate {:kind :range :min -1000.0 :max 1000.0}}).
+  The predicate remains the definition of the type; `:generate` only describes
+  values to try."
   [nm binder & [pred opts]]
   (if-not (vector? binder)
     ;; (refine Name Base) or (refine Name Base {:build f}): every value of Base
@@ -569,12 +576,10 @@
   (when-not (and (simple-sym? nm) (vector? binder) (= 2 (count binder)) (simple-sym? (first binder)))
     (fail! "`refine` is (refine Name [x BaseType] predicate), had: "
            (pr-str (list 'refine nm binder '...))))
-  (when (and (some? opts) (not (and (map? opts) (= #{:build} (set (keys opts))) (symbol? (:build opts)))))
-    (fail! "`refine " nm "` takes one option, {:build f}: f names the spec's fn that makes a base"
-           " value one of the refinement, had: " (pr-str opts)))
   (when (or (contains? kind/base-types nm) (contains? kind/builtin-ctors (name nm)))
     (fail! "`refine " nm "`: " nm " is a built-in type; give the refinement a name of its own"))
   (let [[v base] binder
+        opts (refinement/checked-options nm base opts)
         pred-name (symbol (str nm "?"))
         ;; an Index's keys and unique fields are part of what a value of it
         ;; is, so a landing in a refinement of one must keep them
@@ -586,7 +591,8 @@
     `(do (defn ~pred-name ~(str "Is `" v "` a " nm "?") [~v] ~pred)
          (-register! '~(ns-name *ns*) :refine '~(cond-> {:name nm :var v :base base :pred pred
                                                          :pred-name pred-name}
-                                                  opts (assoc :build (:build opts)))))))
+                                                  (:build opts) (assoc :build (:build opts))
+                                                  (:generate opts) (assoc :generate (:generate opts)))))))
 
 (defn record-of?
   "Is v a record of the defrecord named r, of whichever namespace?"
