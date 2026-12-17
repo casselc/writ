@@ -163,7 +163,7 @@
                  (subvec generated state-position)))))
 
 (defn- apply-operation
-  [state-types tenv operation operation-shape allowed rule-id
+  [{:keys [state-types tenv target-operation operation-shape allowed rule-id]}
    {:keys [state value] :as current} generated]
   (when-not (and (map? current) (= #{:state :value} (set (keys current))))
     (usage! :invalid-current {:rule rule-id}))
@@ -184,7 +184,7 @@
                   {:rule rule-id
                    :argument index
                    :declared-type (:type argument)})))
-      (let [actual (try (apply operation
+      (let [actual (try (apply target-operation
                                (target-arguments value
                                                  (:state-position operation-shape)
                                                  generated))
@@ -210,6 +210,112 @@
                            :matching-states matches
                            :actual actual})))))))
 
+(defn- validate-reachability! [graph-data selection]
+  (let [reachable (reachable-states (first (:start graph-data))
+                                    (:rules selection))
+        unreachable
+        (filterv (fn [operation]
+                   (not-any? #(and (= operation (get-in % [:operation :name]))
+                                   (contains? reachable (:from %)))
+                             (:rules selection)))
+                 (:operations selection))]
+    (when (seq unreachable)
+      (usage! :unreachable-operations
+              {:operations unreachable :reachable-states reachable}))))
+
+(defn- declarative-context! [spec-ns opts]
+  (let [descriptor (descriptors/graph-descriptors
+                    spec-ns (select-keys opts [:target]))
+        graph-data (select-graph descriptor (:graph opts))
+        selection (operation-selection graph-data (:operations opts))
+        _ (supported-graph! graph-data (contains? opts :operations)
+                            (:rules selection))
+        entry (get @surface/registry spec-ns)
+        [_ graph-data-internal :as graph-entry]
+        (first (filter #(= (:id graph-data) (first %)) (:graphs entry)))
+        target (:target descriptor)
+        state-types (vec (:states graph-data-internal))
+        internal-edges (vec (graph/graph-edges graph-entry))
+        all-edges (group-by (comp operation-name :f) internal-edges)
+        all-rules (group-by #(get-in % [:operation :name]) (:rules graph-data))
+        selected (set (:operations selection))]
+    (when-not graph-entry
+      (usage! :graph-not-found {:graph (:id graph-data)}))
+    (when-not (= (set (keys all-rules)) (set (keys all-edges)))
+      (usage! :descriptor-mismatch {:graph (:id graph-data)}))
+    (validate-reachability! graph-data selection)
+    {:descriptor descriptor
+     :graph-data graph-data
+     :selection selection
+     :entry entry
+     :target target
+     :state-types state-types
+     :edges-by-operation (select-keys all-edges selected)
+     :rules-by-operation (select-keys all-rules selected)}))
+
+(defn- resolve-rules!
+  [target-ns target edges-by-operation rules-by-operation]
+  (let [rules
+        (mapv
+         (fn [[name edges]]
+           (let [declarations (get rules-by-operation name)
+                 operation-map (:operation (first declarations))
+                 _ (when-not (every? #(= operation-map (:operation %)) declarations)
+                     (usage! :inconsistent-operation {:operation name}))
+                 allowed (reduce (fn [m {:keys [from tos]}]
+                                   (update m from (fnil into []) tos))
+                                 {} edges)
+                 allowed (into {} (map (fn [[state states]]
+                                         [state (vec (distinct states))])) allowed)]
+             {:id (str name)
+              :operation operation-map
+              :from (set (keys allowed))
+              :resolved (resolve-operation! target-ns target name)
+              :allowed allowed}))
+         (sort-by (comp str key) edges-by-operation))
+        ids (mapv :id rules)]
+    (when-not (= (count ids) (count (distinct ids)))
+      (usage! :duplicate-rule-ids {:rules ids}))
+    rules))
+
+(defn- executable-rules [state-types tenv resolved-rules]
+  (mapv
+   (fn [{:keys [resolved allowed operation] :as rule}]
+     (let [context {:state-types state-types
+                    :tenv tenv
+                    :target-operation resolved
+                    :operation-shape operation
+                    :allowed allowed
+                    :rule-id (:id rule)}
+           invoke (partial apply-operation context)]
+       (-> rule
+           (dissoc :resolved :allowed)
+           (assoc :apply! (if (seq (:arguments operation))
+                            (fn [current generated]
+                              (invoke current generated))
+                            (fn [current]
+                              (invoke current [])))))))
+   resolved-rules))
+
+(defn- finished-plan
+  [{:keys [descriptor graph-data selection state-types]} initial rules opts]
+  (let [generated? (some (comp seq :arguments :operation) rules)
+        version (cond generated? generated-arguments-plan-version
+                      (contains? opts :operations) selected-plan-version
+                      :else plan-version)]
+    (cond-> {:writ/state-graph-explorer-plan version
+             :descriptor descriptor
+             :graph (:id graph-data)
+             :initial initial
+             :max-steps (get-in graph-data [:testing :depth])
+             :states (set (map first state-types))
+             :rules rules}
+      (or generated? (contains? opts :operations))
+      (assoc :selection
+             {:scope (if (seq (:omitted selection)) :partial :complete)
+              :operations (:operations selection)
+              :omitted (:omitted selection)}))))
+
 (defn state-graph-explorer-plan
   "Build an ephemeral execution plan for one declarative type-state graph.
 
@@ -229,95 +335,14 @@
    (checked-opts opts)
    (when-not (symbol? spec-ns)
      (usage! :invalid-spec {:spec spec-ns}))
-   (let [descriptor (descriptors/graph-descriptors
-                     spec-ns (select-keys opts [:target]))
-         graph-data (select-graph descriptor (:graph opts))
-         selection (operation-selection graph-data (:operations opts))
-         _ (supported-graph! graph-data (contains? opts :operations)
-                             (:rules selection))
-         entry (get @surface/registry spec-ns)
-         [_ graph-data-internal :as graph-entry]
-         (first (filter #(= (:id graph-data) (first %)) (:graphs entry)))
-         target (:target descriptor)
-         state-types (vec (:states graph-data-internal))
-         internal-edges (vec (graph/graph-edges graph-entry))
-         all-edges-by-operation (group-by (comp operation-name :f) internal-edges)
-         all-rules-by-operation
-         (group-by #(get-in % [:operation :name]) (:rules graph-data))
-         selected (set (:operations selection))
-         edges-by-operation (select-keys all-edges-by-operation selected)
-         rules-by-operation (select-keys all-rules-by-operation selected)]
-     (when-not graph-entry
-       (usage! :graph-not-found {:graph (:id graph-data)}))
-     (when-not (= (set (keys all-rules-by-operation))
-                  (set (keys all-edges-by-operation)))
-       (usage! :descriptor-mismatch {:graph (:id graph-data)}))
-     (let [reachable (reachable-states (first (:start graph-data))
-                                       (:rules selection))
-           unreachable
-           (filterv (fn [operation]
-                      (not-any? #(and (= operation (get-in % [:operation :name]))
-                                      (contains? reachable (:from %)))
-                                (:rules selection)))
-                    (:operations selection))]
-       (when (seq unreachable)
-         (usage! :unreachable-operations
-                 {:operations unreachable :reachable-states reachable})))
-     ;; Everything above is declarative validation. Resolution and evaluation
-     ;; begin only after the complete graph shape is known to be supported.
-     (let [target-ns (load-target! target)
-           resolved-rules
-           (mapv
-            (fn [[name edges]]
-              (let [declarations (get rules-by-operation name)
-                    operation-map (:operation (first declarations))
-                    _ (when-not (every? #(= operation-map (:operation %)) declarations)
-                        (usage! :inconsistent-operation {:operation name}))
-                    allowed (reduce (fn [m {:keys [from tos]}]
-                                      (update m from (fnil into []) tos))
-                                    {} edges)
-                    allowed (into {} (map (fn [[state states]]
-                                            [state (vec (distinct states))])) allowed)
-                    rule-id (str name)
-                    operation (resolve-operation! target-ns target name)]
-                {:id rule-id
-                 :operation operation-map
-                 :from (set (keys allowed))
-                 :resolved operation
-                 :allowed allowed}))
-            (sort-by (comp str key) edges-by-operation))
-           ids (mapv :id resolved-rules)
-           _ (when-not (= (count ids) (count (distinct ids)))
-               (usage! :duplicate-rule-ids {:rules ids}))
-           runtime-entry (assoc entry :target target)
-           tenv (fit/type-env-of runtime-entry spec-ns)
-           initial (initial-state! spec-ns target tenv state-types (:start graph-data))
-           rules (mapv (fn [{:keys [resolved allowed operation] :as rule}]
-                         (let [invoke (partial apply-operation state-types tenv
-                                               resolved operation allowed (:id rule))]
-                           (-> rule
-                               (dissoc :resolved :allowed)
-                               (assoc :apply!
-                                      (if (seq (:arguments operation))
-                                        (fn [current generated]
-                                          (invoke current generated))
-                                        (fn [current]
-                                          (invoke current [])))))))
-                       resolved-rules)]
-       (let [generated? (some (comp seq :arguments :operation) rules)
-             version (cond generated? generated-arguments-plan-version
-                           (contains? opts :operations) selected-plan-version
-                           :else plan-version)]
-         (cond->
-           {:writ/state-graph-explorer-plan version
-            :descriptor descriptor
-            :graph (:id graph-data)
-            :initial initial
-            :max-steps (get-in graph-data [:testing :depth])
-            :states (set (map first state-types))
-            :rules rules}
-           (or generated? (contains? opts :operations))
-           (assoc :selection
-                  {:scope (if (seq (:omitted selection)) :partial :complete)
-                   :operations (:operations selection)
-                   :omitted (:omitted selection)})))))))
+   (let [{:keys [entry target state-types edges-by-operation rules-by-operation]
+          :as context} (declarative-context! spec-ns opts)
+         ;; Resolution begins only after declarative validation has completed.
+         target-ns (load-target! target)
+         resolved-rules (resolve-rules! target-ns target edges-by-operation
+                                        rules-by-operation)
+         tenv (fit/type-env-of (assoc entry :target target) spec-ns)
+         initial (initial-state! spec-ns target tenv state-types
+                                 (get-in context [:graph-data :start]))
+         rules (executable-rules state-types tenv resolved-rules)]
+     (finished-plan context initial rules opts))))

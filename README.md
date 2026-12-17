@@ -4461,7 +4461,10 @@ Several things guard the prover itself:
   optional jolt-hegel, make jolt-hegel available and start a fresh process
   with `WRIT_PROPERTY_BACKEND=hegel`. Selection is process-scoped because the
   rewrite generators are constructed when their namespaces load; reports name
-  the selected backend.
+  the selected backend. The development-only `:interop-test` alias pins the
+  Hegel and Malli versions used by Writ's own dual-engine CI; neither is a Writ
+  runtime dependency. That qualification compares semantic verdicts rather
+  than expecting the engines to produce identical random streams.
 - Random closed terms are normalised and run, to check that the
   normaliser agrees with jolt.
 - A proof must unfold one of the target's own definitions. One that never

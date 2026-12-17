@@ -8,6 +8,10 @@
   from unchanged source through test.check (the default) or optional
   jolt-hegel. Select `WRIT_PROPERTY_BACKEND=hegel` before loading rewrite
   namespaces; reports identify the process-scoped backend.
+- Writ's optional interoperability CI now owns a real two-process contract for
+  that seam. It compares semantic outcomes under test.check and jolt-hegel
+  v0.11.0, including shrinking a bad rewrite to `1` versus `0` and exercising
+  both paths through a guarded law generated from shared Malli domains.
 - `writ.spec/graph-descriptors` returns a versioned, defensive description of
   type-state, value-state, and behaviour graphs. It resolves value-machine
   domains and normalizes behaviour routing while keeping Writ's mutable

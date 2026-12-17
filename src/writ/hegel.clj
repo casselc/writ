@@ -17,6 +17,24 @@
                          :writ/usage-error? true
                          :reason reason))))
 
+(defn- check-operations! [opts]
+  (when (contains? opts :operations)
+    (let [operations (:operations opts)]
+      (when-not (and (vector? operations) (seq operations)
+                     (every? symbol? operations))
+        (usage! :invalid-operations {:operations operations}))
+      (when-not (= (count operations) (count (distinct operations)))
+        (usage! :duplicate-operations {:operations operations})))))
+
+(defn- check-argument-generators! [opts]
+  (when (contains? opts :argument-generators)
+    (let [generators (:argument-generators opts)]
+      (when-not (and (map? generators)
+                     (every? symbol? (keys generators))
+                     (every? vector? (vals generators)))
+        (usage! :invalid-argument-generators
+                {:argument-generators generators})))))
+
 (defn- checked-opts [opts]
   (when-not (map? opts)
     (usage! :invalid-options {:options opts}))
@@ -32,20 +50,8 @@
     (usage! :invalid-kind {:kind (:kind opts)}))
   (when (and (contains? opts :target) (not (symbol? (:target opts))))
     (usage! :invalid-target {:target (:target opts)}))
-  (when (contains? opts :operations)
-    (let [operations (:operations opts)]
-      (when-not (and (vector? operations) (seq operations)
-                     (every? symbol? operations))
-        (usage! :invalid-operations {:operations operations}))
-      (when-not (= (count operations) (count (distinct operations)))
-        (usage! :duplicate-operations {:operations operations}))))
-  (when (contains? opts :argument-generators)
-    (let [generators (:argument-generators opts)]
-      (when-not (and (map? generators)
-                     (every? symbol? (keys generators))
-                     (every? vector? (vals generators)))
-        (usage! :invalid-argument-generators
-                {:argument-generators generators}))))
+  (check-operations! opts)
+  (check-argument-generators! opts)
   (when-not (map? (get opts :run-options {}))
     (usage! :invalid-run-options {}))
   (when-not (map? (get opts :journal-options {}))
@@ -109,6 +115,21 @@
               {:graph graph-id :matches (mapv :id matches)}))
     (first matches)))
 
+(defn- checked-graph-kind [graph opts]
+  (let [kind (case (:kind graph)
+               :type-state :type-state
+               :value-state :value-state
+               (usage! :unsupported-graph-kind
+                       {:graph (:id graph) :kind (:kind graph)}))]
+    (when (and (= :value-state kind) (contains? opts :operations))
+      (usage! :unsupported-operation-selection
+              {:graph (:id graph) :kind kind}))
+    (when (and (= :value-state kind)
+               (contains? opts :argument-generators))
+      (usage! :unsupported-argument-generators
+              {:graph (:id graph) :kind kind}))
+    kind))
+
 (defn- resolve-operation [{:keys [target name] :as operation}]
   (when-not (and (symbol? target) (symbol? name))
     (usage! :invalid-operation {:operation operation}))
@@ -145,6 +166,35 @@
     ;; tune the generated exploration without changing Writ's own graph check.
     (merge defaults with-coverage)))
 
+(defn- compile-exploration
+  [spec-ns descriptor graph kind opts {:keys [compile compile-value]}]
+  (case kind
+    :type-state
+    (let [plan (explorer/state-graph-explorer-plan
+                spec-ns (cond-> {:graph (:id graph)
+                                 :target (:target descriptor)}
+                          (contains? opts :operations)
+                          (assoc :operations (:operations opts))))]
+      (if (contains? opts :argument-generators)
+        (compile plan {:argument-generators (:argument-generators opts)})
+        (compile plan)))
+    :value-state
+    (compile-value descriptor {:graph (:id graph)
+                               :resolve-operation resolve-operation})
+    (usage! :unsupported-graph-kind {:kind kind})))
+
+(defn- exploration-report [spec-ns descriptor graph compiled result]
+  {:writ/hegel format-version
+   :ok (boolean (:passed? result))
+   :status (:status result)
+   :evidence :generated
+   :spec spec-ns
+   :target (:target descriptor)
+   :graph (:id graph)
+   :kind (:kind graph)
+   :provenance (:provenance compiled)
+   :result result})
+
 (defn explore
   "Explore one supported Writ type-state or value-state graph with jolt-hegel.
 
@@ -167,53 +217,17 @@
    (let [descriptor (descriptors/graph-descriptors
                      spec-ns (select-keys opts [:target]))
          graph (select-graph descriptor (:graph opts) (:kind opts))
-         kind (case (:kind graph)
-                :type-state :type-state
-                :value-state :value-state
-                (usage! :unsupported-graph-kind
-                        {:graph (:id graph) :kind (:kind graph)}))
-         _ (when (and (= :value-state kind) (contains? opts :operations))
-             (usage! :unsupported-operation-selection
-                     {:graph (:id graph) :kind kind}))
-         _ (when (and (= :value-state kind)
-                      (contains? opts :argument-generators))
-             (usage! :unsupported-argument-generators
-                     {:graph (:id graph) :kind kind}))
+         kind (checked-graph-kind graph opts)
          ;; Resolve the optional backend before Writ evaluates a type-state
          ;; start form or resolves executable target Vars for the plan.
-         {:keys [compile compile-value run-test! journal-run!]} (resolve-backend)
-         compiled
-         (case kind
-           :type-state
-           (let [plan (explorer/state-graph-explorer-plan
-                       spec-ns (cond-> {:graph (:id graph)
-                                        :target (:target descriptor)}
-                                 (contains? opts :operations)
-                                 (assoc :operations (:operations opts))))]
-             (if (contains? opts :argument-generators)
-               (compile plan {:argument-generators
-                              (:argument-generators opts)})
-               (compile plan)))
-           :value-state
-           (compile-value descriptor {:graph (:id graph)
-                                      :resolve-operation resolve-operation})
-           (usage! :unsupported-graph-kind {:kind kind}))
+         {:keys [run-test! journal-run!] :as backend} (resolve-backend)
+         compiled (compile-exploration spec-ns descriptor graph kind opts backend)
          run-options (effective-run-options graph compiled opts)
          result (run-test! run-options
                            (fn [_]
                              (journal-run! (get opts :journal-options {})
-                                           (:machine compiled))))
-         provenance (:provenance compiled)]
-     {:writ/hegel format-version
-      :ok (boolean (:passed? result))
-      :status (:status result)
-      :evidence :generated
-      :spec spec-ns
-      :target (:target descriptor)
-      :graph (:id graph)
-      :kind (:kind graph)
-      :provenance provenance
-      :result result})))
+                                           (:machine compiled))))]
+     (exploration-report spec-ns descriptor graph compiled result))))
 
 (defn explore!
   "`explore`, throwing with the Writ-owned report when exploration fails."

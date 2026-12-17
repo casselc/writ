@@ -1,0 +1,60 @@
+name: jolt-hegel interoperability
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+jobs:
+  qualify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      HEGEL_CACHE_DIR: ${{ github.workspace }}/.hegel-lib
+      JOLT_CACHE_DIR: ${{ github.workspace }}/.jolt/interop-cache
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Jolt 0.8.35
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y liblz4-1 zlib1g libtinfo6
+          curl -sL https://raw.githubusercontent.com/jolt-lang/jolt/main/install | bash -s -- --version v0.8.35
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: DeLaGuardo/setup-clojure@13.7.0
+        with:
+          cli: 1.12.7.1681
+      - name: Restore immutable dependency caches
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.gitlibs
+            ~/.jolt/gitlibs
+          key: interop-deps-${{ runner.os }}-${{ hashFiles('deps.edn') }}
+          restore-keys: interop-deps-${{ runner.os }}-
+      - name: Restore verified libhegel
+        uses: actions/cache@v4
+        with:
+          path: .hegel-lib
+          key: libhegel-0.53.7-${{ runner.os }}-${{ runner.arch }}
+      - name: Install checksum-verified libhegel
+        run: jolt -A:interop-test -m hegel.install
+      - name: Qualify Writ through Hegel
+        env:
+          WRIT_PROPERTY_BACKEND: hegel
+        run: >-
+          jolt -A:interop-test -m writ.property-backend-qualification
+          run "$RUNNER_TEMP/hegel.edn"
+      - name: Qualify Writ through test.check
+        env:
+          WRIT_PROPERTY_BACKEND: test-check
+        run: >-
+          clojure -M:interop-test:interop-jvm-test -m writ.property-backend-qualification
+          run "$RUNNER_TEMP/test-check.edn"
+      - name: Compare semantic outcomes
+        run: >-
+          clojure -M:interop-test:interop-jvm-test -m writ.property-backend-qualification
+          compare "$RUNNER_TEMP/test-check.edn" "$RUNNER_TEMP/hegel.edn"
