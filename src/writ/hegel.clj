@@ -245,12 +245,16 @@
 (defn- checked-law-opts [opts]
   (when-not (map? opts)
     (usage! :invalid-options {:options opts}))
-  (when-let [unknown (seq (remove #{:target :laws :input-generators
+  (when-let [unknown (seq (remove #{:target :target-mode :laws :input-generators
                                     :law-coverage :run-options}
                                   (keys opts)))]
     (usage! :unknown-options {:options (vec (sort-by pr-str unknown))}))
   (when (and (contains? opts :target) (not (symbol? (:target opts))))
     (usage! :invalid-target {:target (:target opts)}))
+  (when-not (contains? #{nil :source-checked :runtime} (:target-mode opts))
+    (usage! :invalid-target-mode
+            {:target-mode (:target-mode opts)
+             :supported [:runtime :source-checked]}))
   (let [laws (:laws opts)]
     (when-not (and (vector? laws) (seq laws) (every? symbol? laws))
       (usage! :invalid-laws {:laws laws}))
@@ -317,7 +321,9 @@
   generator producing the complete vector of quantified binding values.
   Whole-input overrides can correlate values and shrink the binding environment
   together. `:target` selects an alternate implementation and `:run-options`
-  are applied to every independent Hegel run. Optional `:law-coverage` maps a
+  are applied to every independent Hegel run. `:target-mode :runtime`
+  explicitly skips static source qualification for an external target; the
+  default is `:source-checked`. Optional `:law-coverage` maps a
   selected law to non-vacuity requirements such as `:min-hypothesis-true` and
   `:min-hypothesis-false`. Each requested law receives a separate confirmed
   generation-only observations run; its ordinary run retains Hegel's normal
@@ -331,7 +337,7 @@
   (when-not (symbol? spec-ns)
     (usage! :invalid-spec {:spec spec-ns}))
   (let [plan (check/law-execution-plan
-              spec-ns (select-keys opts [:target :laws]))
+              spec-ns (select-keys opts [:target :laws :target-mode]))
         {:keys [compile-laws] :as backend} (resolve-law-backend)
         compiled (compile-laws plan
                                (cond-> {}
@@ -347,7 +353,10 @@
      :spec spec-ns
      :target (:target plan)
      :laws (:laws opts)
-     :provenance (:provenance compiled)
+     :provenance (assoc (:provenance compiled)
+                        :target-mode (:target-mode plan)
+                        :target-source-checked?
+                        (= :source-checked (:target-mode plan)))
      :runs runs}))
 
 (defn check-laws!

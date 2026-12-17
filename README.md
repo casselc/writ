@@ -175,6 +175,27 @@ uses Malli's normal JVM generator stack. The `:hegel` backend resolves
 Jolt without loading Malli's test.check adapter. A generated pass remains
 evidence rather than proof.
 
+By default, generated checks retain Writ's static qualification of the target
+source. For an external, recursive, or macro-heavy implementation that Writ
+cannot read, opt into the weaker boundary explicitly:
+
+```clojure
+(generated/check-laws
+ 'my.external-spec
+ {:backend :hegel
+  :target-mode :runtime
+  :laws ['roundtrips]
+  :domains {'roundtrips {'value {:malli Value}}}})
+```
+
+Writ still owns and evaluates the registered law, checks every generated
+binder against its declared type, and records
+`{:target-mode :runtime :target-source-checked? false}` in provenance. It does
+not certify the target's purity, types, or termination in this mode. Use normal
+process isolation and timeouts for untrusted external code, and retain an
+ordinary Writ check wherever the source is supported. Writ never falls back to
+runtime mode automatically.
+
 For implications, portable `:law-coverage` requirements can demand true and
 false hypotheses, real conclusion checks, or a maximum discard ratio. Both
 backends report the same semantic counts. Coverage is collected in a separate
@@ -202,6 +223,10 @@ proposition against the target implementation:
  {:laws ['reservation-is-idempotent]
   :run-options {:test-cases 500 :database ""}})
 ```
+
+`writ.hegel/check-laws` accepts the same explicit `:target-mode :runtime` for
+implementations whose source Writ cannot statically qualify, with the same
+weaker provenance and no automatic fallback.
 
 Hegel derives native generators for `Int`, `Nat`, `Bool`, `String`, `Char`, and
 `Unit`, and for finite, nonrecursive Writ `data` declarations reachable from

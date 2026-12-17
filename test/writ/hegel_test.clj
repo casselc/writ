@@ -5,6 +5,7 @@
             [writ.spec-demo.counter-spec]
             [writ.spec-demo.hatch-spec]
             [writ.spec-demo.kernel-laws-spec]
+            [writ.spec-demo.runtime-target-spec]
             [writ.spec-demo.ticket-blank-spec]
             [writ.spec-demo.turnstile-graph-spec]))
 
@@ -246,6 +247,21 @@
     (is (= {} (:law-compile-options @seen)))
     (is (not (contains? report :plan)))
     (is (not (contains? report :input-generators)))))
+
+(deftest check-laws-reports-runtime-target-mode
+  (let [seen (atom {})
+        report
+        (with-law-backend
+          (fake-backend seen {:passed? true :status :passed})
+          #(hegel/check-laws
+            'writ.spec-demo.runtime-target-spec
+            {:target-mode :runtime
+             :laws ['normalization-reaches-zero]}))]
+    (is (:ok report))
+    (is (= :runtime (get-in @seen [:law-plan :target-mode])))
+    (is (= :runtime (get-in report [:provenance :target-mode])))
+    (is (false? (get-in report
+                        [:provenance :target-source-checked?])))))
 
 (deftest check-laws-forwards-optional-whole-input-overrides
   (let [seen (atom {})

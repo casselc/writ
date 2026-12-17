@@ -17,7 +17,7 @@
     :max-discard-ratio})
 (def ^:private option-keys
   #{:backend :target :laws :domains :law-coverage :run-options
-    :backend-options})
+    :backend-options :target-mode})
 (def ^:private coverage-count-keys
   [:min-hypothesis-true :min-hypothesis-false :min-conclusion-checks])
 (def ^:private run-option-keys #{:test-cases :seed})
@@ -103,7 +103,11 @@
 
 (defn- check-target-option! [opts]
   (when (and (contains? opts :target) (not (symbol? (:target opts))))
-    (usage! :invalid-target {:target (:target opts)})))
+    (usage! :invalid-target {:target (:target opts)}))
+  (when-not (contains? #{nil :source-checked :runtime} (:target-mode opts))
+    (usage! :invalid-target-mode
+            {:target-mode (:target-mode opts)
+             :supported [:runtime :source-checked]})))
 
 (defn- check-run-option-values! [opts]
   (let [run-options (get opts :run-options {})]
@@ -338,7 +342,7 @@
        :reproduced? (:reproduced? failure)
        :origin (:hegel/origin data)})))
 
-(defn- hegel-laws [spec-ns plan compiled opts]
+(defn- hegel-laws [spec-ns compiled opts]
   (let [{:keys [validate] :as capabilities} (hegel-malli-capabilities)
         input-generators (hegel-input-generators compiled capabilities)
         backend-report
@@ -349,6 +353,8 @@
                   :run-options (merge (:run-options opts)
                                       (:backend-options opts))}
            (contains? opts :target) (assoc :target (:target opts))
+           (contains? opts :target-mode)
+           (assoc :target-mode (:target-mode opts))
            (contains? opts :law-coverage)
            (assoc :law-coverage (:law-coverage opts))))
         runs (mapv (fn [run]
@@ -376,7 +382,9 @@
 
     {'roundtrips {'user {:malli User}}}
 
-  Portable `:run-options` are `:test-cases` and `:seed`. Optional
+  Portable `:run-options` are `:test-cases` and `:seed`. The explicit
+  `:target-mode :runtime` runs an external target without statically qualifying
+  its source; the default is `:source-checked`. Optional
   `:law-coverage` sets backend-independent semantic-path requirements such as
   `:min-hypothesis-true`; coverage uses a separate generation-only run so
   shrinking cannot inflate its counts. Opaque
@@ -389,19 +397,22 @@
   (when-not (symbol? spec-ns)
     (usage! :invalid-spec {:spec spec-ns}))
   (let [plan (spec/law-execution-plan
-              spec-ns (select-keys opts [:target :laws]))
+              spec-ns (select-keys opts [:target :laws :target-mode]))
         _ (checked-law-coverage plan (:law-coverage opts))
         compiled (checked-domains plan (:domains opts))
         result (case (:backend opts)
                  :test-check (test-check-laws plan compiled opts)
-                 :hegel (hegel-laws spec-ns plan compiled opts))]
+                 :hegel (hegel-laws spec-ns compiled opts))]
     (merge {:writ/generated format-version
             :backend (:backend opts)
             :evidence :generated
             :spec spec-ns
             :target (:target plan)
             :laws (:laws opts)
-            :provenance {:domains (domain-provenance compiled)}}
+            :provenance {:domains (domain-provenance compiled)
+                         :target-mode (:target-mode plan)
+                         :target-source-checked?
+                         (= :source-checked (:target-mode plan))}}
            result)))
 
 (defn check-laws!

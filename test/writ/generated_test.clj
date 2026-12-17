@@ -3,7 +3,8 @@
             [clojure.test.check.generators :as gen]
             [writ.generated :as generated]
             [writ.hegel :as hegel]
-            [writ.spec-demo.kernel-laws-spec]))
+            [writ.spec-demo.kernel-laws-spec]
+            [writ.spec-demo.runtime-target-spec]))
 
 (def domains
   {'add-commutes {'a {:malli :integer}
@@ -49,6 +50,22 @@
               (get-in report [:provenance :domains])))
        (is (not (contains? report :domains))))))
 
+(deftest generated-runtime-target-mode-is-reported
+  (with-resolver
+    test-check-resolver
+    #(let [report (generated/check-laws
+                   'writ.spec-demo.runtime-target-spec
+                   {:backend :test-check
+                    :target-mode :runtime
+                    :laws ['normalization-reaches-zero]
+                    :domains {'normalization-reaches-zero
+                              {'n {:malli :integer}}}
+                    :run-options {:test-cases 10 :seed 17}})]
+       (is (:ok report))
+       (is (= :runtime (get-in report [:provenance :target-mode])))
+       (is (false? (get-in report
+                           [:provenance :target-source-checked?]))))))
+
 (deftest hegel-receives-the-same-domains-in-binding-order
   (let [seen (atom nil)
         backend-report
@@ -64,6 +81,7 @@
          (let [report (generated/check-laws
                        'writ.spec-demo.kernel-laws-spec
                        {:backend :hegel
+                        :target-mode :runtime
                         :laws ['add-commutes]
                         :domains domains
                         :run-options {:test-cases 25 :seed 17}
@@ -74,7 +92,11 @@
                            [:hegel-malli :integer]]}
                   (get-in @seen [1 :input-generators 'add-commutes])))
            (is (= {:test-cases 25 :seed 17 :database ""}
-                  (get-in @seen [1 :run-options]))))))))
+                  (get-in @seen [1 :run-options])))
+           (is (= :runtime (get-in @seen [1 :target-mode])))
+           (is (= :runtime (get-in report [:provenance :target-mode])))
+           (is (false? (get-in report
+                               [:provenance :target-source-checked?]))))))))
 
 (deftest test-check-reports-semantic-paths-and-rejects-vacuity
   (let [mixed {'clamp-stays-in-range
