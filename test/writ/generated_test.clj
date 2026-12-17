@@ -8,6 +8,8 @@
             [writ.spec-demo.backend-law-spec]
             [writ.spec-demo.kernel-laws]
             [writ.spec-demo.kernel-laws-spec]
+            [writ.spec-demo.refinement-domain-spec]
+            [writ.spec-demo.refinement-domain-drift]
             [writ.spec-demo.runtime-target-spec]))
 
 (def domains
@@ -300,6 +302,56 @@
            (is (= 50 (get-in report [:runs 0 :cases])))
            (is (pos? (get @constructor-counts :Node 0)))
            (is (false? @resolved?)))))))
+
+(deftest generated-refinement-ranges-work-directly-and-nested
+  (let [plan (spec/law-execution-plan
+              'writ.spec-demo.refinement-domain-spec
+              {:laws ['priorities-round-trip
+                      'nested-priorities-retain-their-shape]})
+        priority-generator
+        (#'writ.generated/writ-type-generator (:types plan) 'Prio #{})
+        proposal-generator
+        (#'writ.generated/writ-type-generator (:types plan) 'Proposal #{})
+        priorities (gen/sample priority-generator 200)
+        proposals (gen/sample proposal-generator 200)
+        report (generated/check-laws
+                'writ.spec-demo.refinement-domain-spec
+                {:backend :test-check
+                 :laws ['priorities-round-trip
+                        'nested-priorities-retain-their-shape]
+                 :domains {:from :writ}
+                 :run-options {:test-cases 80 :seed 17}})]
+    (is (= 3 (:writ/law-execution-plan plan)))
+    (is (every? #(and (double? %)
+                      (= % %)
+                      (<= -1000.0 % 1000.0))
+                priorities))
+    (is (every? #(and (= :Proposal (first %))
+                      (double? (second %))
+                      (<= -1000.0 (second %) 1000.0))
+                proposals))
+    (is (:ok report))
+    (is (= #{'priorities-round-trip
+             'nested-priorities-retain-their-shape}
+           (set (map :law (:runs report)))))))
+
+(deftest generated-refinement-failures-shrink-within-the-declared-range
+  (let [run (get-in
+             (generated/check-laws
+              'writ.spec-demo.refinement-domain-spec
+              {:backend :test-check
+               :target 'writ.spec-demo.refinement-domain-drift
+               :target-mode :runtime
+               :laws ['priorities-round-trip]
+               :domains {:from :writ}
+               :run-options {:test-cases 40 :seed 17}})
+             [:runs 0])
+        priority (get-in run [:failure :input 'priority])]
+    (is (false? (:ok run)))
+    (is (double? priority))
+    (is (<= -1000.0 priority 1000.0))
+    (is (true? (get-in run [:failure :domain :valid?])))
+    (is (= :fail (get-in run [:failure :writ-verdict :result])))))
 
 (deftest portable-structural-profile-generates-conforming-shapes
   (doseq [[shape conforms?]

@@ -163,8 +163,20 @@ Writ owns the selected law, binding order, target invocation, and verdict.
 Each runner independently compiles the same declared Writ types and owns
 generation and shrinking. The portable structural profile supports Writ's
 common scalar and literal types, collections, records, and directly recursive
-data types. A refinement or unsupported recursive form is rejected with the
-binding and declared type; it is never silently widened or implemented as a
+data types. A bounded `Double` refinement can add a portable sampler once at
+its declaration:
+
+```clojure
+(refine Prio [x Double]
+  (<= (abs x) 1000.0)
+  {:generate {:kind :range :min -1000.0 :max 1000.0}})
+```
+
+The predicate remains the type's definition; `:generate` only describes
+finite inclusive values for both runners to try. It works when the refinement
+is a direct binder or nested inside derived data. A refinement without such a
+descriptor, or an unsupported recursive form, is rejected with the binding
+and declared type; it is never silently widened or implemented as a
 starvation-prone filter.
 
 If only some binders need narrower, refined, or application-owned domains,
