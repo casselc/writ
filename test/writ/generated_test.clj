@@ -89,6 +89,28 @@
                 (get-in report [:provenance :domains])))
          (is (false? @resolved?))))))
 
+(deftest test-check-mixes-writ-and-malli-binding-domains
+  (with-resolver
+    test-check-resolver
+    #(let [report (generated/check-laws
+                   'writ.spec-demo.kernel-laws-spec
+                   {:backend :test-check
+                    :laws ['add-commutes]
+                    :domains
+                    {:from :writ
+                     :overrides
+                     {'add-commutes {'b {:malli :positive}}}}
+                    :target-mode :runtime
+                    :run-options {:test-cases 25 :seed 17}})]
+       (is (:ok report))
+       (is (= {:shape :bindings
+               :source :mixed
+               :profile :portable-structural-v1
+               :bindings [{:binding 'a :source :writ
+                           :declared-type 'Int}
+                          {:binding 'b :source :malli}]}
+              (get-in report [:provenance :domains 'add-commutes]))))))
+
 (deftest test-check-runs-a-writ-law-from-one-binding-map-domain
   (with-resolver
     (whole-test-check-resolver [{'b 2 'a 1} {'a -3 'b 7}])
@@ -211,6 +233,33 @@
                   (get-in @seen [1 :run-options])))
            (is (false? @resolved?)))))))
 
+(deftest hegel-receives-only-the-malli-binding-override
+  (let [seen (atom nil)
+        backend-report
+        {:ok true :status :passed
+         :runs [{:law 'add-commutes :ok true :status :passed
+                 :result {:seed "17"}}]}]
+    (with-resolver
+      hegel-resolver
+      #(with-redefs [hegel/check-laws
+                     (fn [_ opts]
+                       (reset! seen opts)
+                       backend-report)]
+         (let [report (generated/check-laws
+                       'writ.spec-demo.kernel-laws-spec
+                       {:backend :hegel
+                        :laws ['add-commutes]
+                        :domains
+                        {:from :writ
+                         :overrides
+                         {'add-commutes {'b {:malli :positive}}}}
+                        :target-mode :runtime})]
+           (is (:ok report))
+           (is (not (contains? @seen :input-generators)))
+           (is (= [:hegel-malli :positive]
+                  (get-in @seen
+                          [:binding-generators 'add-commutes 'b]))))))))
+
 (deftest derived-domains-cover-parameterized-recursive-data
   (let [constructor-counts (atom {})
         tree? (fn tree? [value]
@@ -310,9 +359,100 @@
                       :domains {:from :writ}})))))]
         (is (= :unsupported-writ-domain (:reason (ex-data error))))
         (is (= 'Secret (:declared-type (ex-data error))))
-        (is (= :supply-explicit-domains (:remedy (ex-data error))))
+        (is (= :supply-domain-override (:remedy (ex-data error))))
         (is (false? @resolved?))
         (is (false? @hegel-called?))))))
+
+(deftest a-malli-override-supplies-an-otherwise-unsupported-binding
+  (let [plan {:writ/law-execution-plan 2
+              :spec 'example.secret-spec
+              :target 'example.secret
+              :types {}
+              :laws [{:id 'secret-law
+                      :bindings [{:name 'secret :type 'Secret}]
+                      :logic {:kind :unconditional}
+                      :evaluate! (fn [[secret]]
+                                   {:result (if (= :opaque secret) :pass :fail)
+                                    :path :unconditional})}]}
+        resolver (fn [sym _]
+                   (condp = sym
+                     'malli.generator/generator (fn [_] (gen/return :opaque))
+                     'malli.core/validate (fn [_ value] (= :opaque value))))]
+    (with-resolver
+      resolver
+      #(with-redefs [spec/law-execution-plan (fn [& _] plan)]
+         (let [report (generated/check-laws
+                       'example.secret-spec
+                       {:backend :test-check
+                        :laws ['secret-law]
+                        :domains
+                        {:from :writ
+                         :overrides
+                         {'secret-law {'secret {:malli :secret}}}}})]
+           (is (:ok report))
+           (is (= :malli
+                  (get-in report [:provenance :domains 'secret-law
+                                  :bindings 0 :source]))))))))
+
+(deftest derived-overrides-reject-unknown-and-vacuous-identities
+  (doseq [[overrides reason]
+          [[{'unknown {'a {:malli :integer}}}
+            :unknown-derived-law-overrides]
+           [{'add-commutes {'unknown {:malli :integer}}}
+            :unknown-derived-binding-overrides]
+           [{'add-commutes {}}
+            :empty-derived-law-override]]]
+    (let [error (error-of
+                 #(generated/check-laws
+                   'writ.spec-demo.kernel-laws-spec
+                   {:backend :test-check
+                    :target-mode :runtime
+                    :laws ['add-commutes]
+                    :domains {:from :writ :overrides overrides}}))]
+      (is (= reason (:reason (ex-data error)))))))
+
+(deftest malformed-derived-overrides-use-the-public-usage-error
+  (let [error (error-of
+               #(generated/check-laws
+                 'writ.spec-demo.kernel-laws-spec
+                 {:backend :test-check
+                  :target-mode :runtime
+                  :laws ['add-commutes]
+                  :domains {:from :writ :overrides 42}}))]
+    (is (= :invalid-derived-overrides (:reason (ex-data error))))
+    (is (true? (:writ/usage-error? (ex-data error))))))
+
+(deftest a-whole-law-override-can-coexist-with-another-derived-law
+  (let [pass (constantly {:result :pass :path :unconditional})
+        plan {:writ/law-execution-plan 2
+              :spec 'example.two-laws-spec
+              :target 'example.two-laws
+              :types {}
+              :laws [{:id 'correlated
+                      :bindings [{:name 'a :type 'Int}
+                                 {:name 'b :type 'Int}]
+                      :logic {:kind :unconditional} :evaluate! pass}
+                     {:id 'ordinary
+                      :bindings [{:name 'n :type 'Int}]
+                      :logic {:kind :unconditional} :evaluate! pass}]}
+        resolver (whole-test-check-resolver [{'a 1 'b 1}])]
+    (with-resolver
+      resolver
+      #(with-redefs [spec/law-execution-plan (fn [& _] plan)]
+         (let [report (generated/check-laws
+                       'example.two-laws-spec
+                       {:backend :test-check
+                        :laws ['correlated 'ordinary]
+                        :domains
+                        {:from :writ
+                         :overrides
+                         {'correlated {:malli ::binding-map}}}
+                        :run-options {:test-cases 5 :seed 17}})]
+           (is (:ok report))
+           (is (= :binding-map
+                  (get-in report [:provenance :domains 'correlated :shape])))
+           (is (= :writ
+                  (get-in report [:provenance :domains 'ordinary :source]))))))))
 
 (deftest derived-failures-report-writ-domain-conformance
   (let [run (get-in
@@ -333,6 +473,31 @@
            (get-in run [:failure :domain :profile])))
     (is (= :fail (get-in run [:failure :writ-verdict :result])))
     (is (not (contains? (:failure run) :schema)))))
+
+(deftest mixed-failures-distinguish-derived-and-malli-conformance
+  (with-resolver
+    test-check-resolver
+    #(let [run (get-in
+                (generated/check-laws
+                 'writ.spec-demo.backend-law-spec
+                 {:backend :test-check
+                  :target 'writ.spec-demo.backend-law-drift
+                  :target-mode :runtime
+                  :laws ['clamp-stays-in-range]
+                  :domains
+                  {:from :writ
+                   :overrides
+                   {'clamp-stays-in-range {'x {:malli :integer}}}}
+                  :run-options {:test-cases 100 :seed 17}})
+                [:runs 0])
+           domain (get-in run [:failure :domain])]
+       (is (false? (:ok run)))
+       (is (true? (:valid? domain)))
+       (is (= {:source :malli :valid? true}
+              (get-in domain [:bindings 'x])))
+       (is (= :writ (get-in domain [:bindings 'lo :source])))
+       (is (= :writ-evaluator
+              (get-in domain [:bindings 'lo :basis]))))))
 
 (deftest hegel-maps-one-binding-map-domain-to-law-order
   (let [seen (atom nil)

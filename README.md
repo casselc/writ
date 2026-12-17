@@ -167,6 +167,21 @@ data types. A refinement or unsupported recursive form is rejected with the
 binding and declared type; it is never silently widened or implemented as a
 starvation-prone filter.
 
+If only some binders need narrower, refined, or application-owned domains,
+override those Malli schemas and keep deriving the rest:
+
+```clojure
+{:domains
+ {:from :writ
+  :overrides
+  {'reservation-is-idempotent
+   {'reservation {:malli Reservation}}}}}
+```
+
+Overrides are matched against the selected law and binder names before either
+backend loads. A whole-binding `{:malli ...}` override may replace one complete
+law when its values must be correlated; other selected laws remain derived.
+
 When an application needs a narrower or correlated domain, it can instead
 describe the law's binder domains once with Malli:
 
@@ -188,9 +203,10 @@ for both backends; backend-specific replay and diagnostics remain available in
 For explicit Malli domains, the `:test-check` backend resolves
 `malli.generator/generator` and uses Malli's normal JVM generator stack. The
 `:hegel` backend resolves `hegel.malli/generator`, so the same schema can drive
-native generation on Jolt without loading Malli's test.check adapter. With
-`{:from :writ}`, neither backend loads Malli. A generated pass remains evidence
-rather than proof.
+native generation on Jolt without loading Malli's test.check adapter. With an
+unmodified `{:from :writ}`, neither backend loads Malli; sparse overrides load
+only the selected Malli integration. A generated pass remains evidence rather
+than proof.
 
 When relationships are easier to express over the complete input, give the law
 one closed, symbol-keyed binding-map schema instead of one schema per binder:

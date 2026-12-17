@@ -24,7 +24,9 @@
 (def ^:private law-failure-origin
   "hegel.writ/law-failed/writ.spec-demo.backend-law-spec/clamp-stays-in-range")
 
-(def ^:private law-domains {:from :writ})
+(def ^:private law-domains
+  {:from :writ
+   :overrides {law {'x {:malli [:int {:min -40 :max 40}]}}}})
 
 (def ^:private law-coverage
   {law {:min-hypothesis-true 5
@@ -92,6 +94,9 @@
           :model-pass? (:ok model)}
          :law
          {:good-pass? (:ok law-good)
+          :mixed-domain? (= :mixed
+                            (get-in law-good
+                                    [:provenance :domains law :source]))
           :good-non-vacuous? (non-vacuous? good-run)
           :bad-detected? (false? (:ok law-bad))
           :bad-semantic-failure? (semantic-law-failure? selected bad-run)
