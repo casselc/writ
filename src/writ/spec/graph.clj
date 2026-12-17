@@ -15,6 +15,35 @@
 
 ;; --- graphs -----------------------------------------------------------------------
 
+(defn- ordered-states [graph-data states]
+  (filterv (set states) (keys (:states graph-data))))
+
+(defn- case-summary [graph-data case-data]
+  (cond-> {:guard (:when case-data)
+           :tos (ordered-states graph-data (:to case-data))}
+    (:own-when case-data) (assoc :own-when (:own-when case-data))
+    (:by case-data) (assoc :by (:by case-data))))
+
+(defn- edge-data [graph-data from key value-or-cases index value]
+  (let [[f & args] key
+        targets (if (map? value) (:to value) value)]
+    (cond-> {:from from
+             :f f
+             :args (vec (remove #{'_} args))
+             :key key
+             :pos (or (first (keep-indexed #(when (= '_ %2) %1) args)) 0)
+             :tos (ordered-states graph-data targets)}
+      (and (map? value) (:when value))
+      (assoc :guard (:when value)
+             :else (or (:else value) :keep)
+             :by (:by value)
+             :own-when (:own-when value))
+      (and (map? value) (:changes value))
+      (assoc :changes (:changes value))
+      index
+      (assoc :case (inc index)
+             :cases (mapv #(case-summary graph-data %) value-or-cases)))))
+
 (defn graph-edges
   "Each edge of a graph as {:from :f :args :pos :key :tos}: the types of the
   arguments beside the state, the state's position among the fn's
@@ -23,22 +52,12 @@
   [[_ m]]
   ;; a step of several cases, [{:when ... :to ...} ...], is an edge per
   ;; case, each knowing every case's guard and targets
-  (for [[from es] (:edges m), [[f & args :as k] v0] es
-        [i v] (if (vector? v0) (map-indexed vector v0) [[nil v0]])
-        :let [tos (if (map? v) (:to v) v)
-              in-order #(filterv (set %) (keys (:states m)))]]
-    (cond-> {:from from :f f :args (vec (remove #{'_} args)) :key k
-             :pos (or (first (keep-indexed #(when (= '_ %2) %1) args)) 0)
-             :tos (in-order tos)}
-      (and (map? v) (:when v)) (assoc :guard (:when v) :else (or (:else v) :keep)
-                                      :by (:by v) :own-when (:own-when v))
-      (and (map? v) (:changes v)) (assoc :changes (:changes v))
-      i (assoc :case (inc i)
-               :cases (mapv (fn [c] (cond-> {:guard (:when c)
-                                             :tos (in-order (:to c))}
-                                      (:own-when c) (assoc :own-when (:own-when c))
-                                      (:by c) (assoc :by (:by c))))
-                            v0)))))
+  (for [[from edges] (:edges m)
+        [key value-or-cases] edges
+        [index value] (if (vector? value-or-cases)
+                        (map-indexed vector value-or-cases)
+                        [[nil value-or-cases]])]
+    (edge-data m from key value-or-cases index value)))
 
 (defn- insert-at [v i x] (vec (concat (take i v) [x] (drop i v))))
 

@@ -15,6 +15,12 @@
 (def ^:private coverage-keys
   #{:min-hypothesis-true :min-hypothesis-false :min-conclusion-checks
     :max-discard-ratio})
+(def ^:private option-keys
+  #{:backend :target :laws :domains :law-coverage :run-options
+    :backend-options})
+(def ^:private coverage-count-keys
+  [:min-hypothesis-true :min-hypothesis-false :min-conclusion-checks])
+(def ^:private run-option-keys #{:test-cases :seed})
 
 (defn- usage! [reason data]
   (throw (ex-info "cannot run generated Writ laws"
@@ -38,24 +44,46 @@
                        :integration integration}
                       error)))))
 
-(defn- checked-options [opts]
+(defn- check-option-envelope! [opts]
   (when-not (map? opts)
     (usage! :invalid-options {:options opts}))
-  (when-let [unknown (seq (remove #{:backend :target :laws :domains :law-coverage
-                                    :run-options :backend-options}
-                                  (keys opts)))]
+  (when-let [unknown (seq (remove option-keys (keys opts)))]
     (usage! :unknown-options {:options (vec (sort-by pr-str unknown))}))
   (when-not (contains? backends (:backend opts))
     (usage! :invalid-backend {:backend (:backend opts)
-                              :supported (vec (sort backends))}))
+                              :supported (vec (sort backends))})))
+
+(defn- check-law-selection! [opts]
   (when-not (and (vector? (:laws opts))
                  (seq (:laws opts))
                  (every? symbol? (:laws opts)))
     (usage! :invalid-laws {:laws (:laws opts)}))
   (when-not (= (count (:laws opts)) (count (distinct (:laws opts))))
-    (usage! :duplicate-laws {:laws (:laws opts)}))
+    (usage! :duplicate-laws {:laws (:laws opts)})))
+
+(defn- check-domains-option! [opts]
   (when-not (map? (:domains opts))
-    (usage! :invalid-domains {:domains (:domains opts)}))
+    (usage! :invalid-domains {:domains (:domains opts)})))
+
+(defn- check-coverage-requirement! [law requirements]
+  (when-not (and (map? requirements) (seq requirements))
+    (usage! :invalid-law-coverage {:law law}))
+  (when-let [unknown (seq (remove coverage-keys (keys requirements)))]
+    (usage! :unknown-law-coverage-options
+            {:law law :options (vec (sort-by str unknown))}))
+  (doseq [key coverage-count-keys
+          :when (contains? requirements key)]
+    (when-not (and (integer? (get requirements key))
+                   (pos? (get requirements key)))
+      (usage! :invalid-law-coverage-count {:law law :requirement key})))
+  (when (contains? requirements :max-discard-ratio)
+    (let [ratio (:max-discard-ratio requirements)]
+      (when-not (and (number? ratio)
+                     (<= 0.0 (double ratio) 1.0)
+                     (< ##-Inf (double ratio) ##Inf))
+        (usage! :invalid-discard-ratio {:law law})))))
+
+(defn- check-coverage-options! [opts]
   (when (contains? opts :law-coverage)
     (let [coverage (:law-coverage opts)
           selected (set (:laws opts))]
@@ -65,32 +93,21 @@
         (usage! :unknown-law-coverage
                 {:laws (vec (sort-by str unknown))}))
       (doseq [[law requirements] coverage]
-        (when-not (and (map? requirements) (seq requirements))
-          (usage! :invalid-law-coverage {:law law}))
-        (when-let [unknown (seq (remove coverage-keys (keys requirements)))]
-          (usage! :unknown-law-coverage-options
-                  {:law law :options (vec (sort-by str unknown))}))
-        (doseq [key [:min-hypothesis-true :min-hypothesis-false
-                     :min-conclusion-checks]
-                :when (contains? requirements key)]
-          (when-not (and (integer? (get requirements key))
-                         (pos? (get requirements key)))
-            (usage! :invalid-law-coverage-count
-                    {:law law :requirement key})))
-        (when (contains? requirements :max-discard-ratio)
-          (let [ratio (:max-discard-ratio requirements)]
-            (when-not (and (number? ratio)
-                           (<= 0.0 (double ratio) 1.0)
-                           (< ##-Inf (double ratio) ##Inf))
-              (usage! :invalid-discard-ratio {:law law})))))))
+        (check-coverage-requirement! law requirements)))))
+
+(defn- check-option-maps! [opts]
   (when-not (map? (get opts :run-options {}))
     (usage! :invalid-run-options {}))
   (when-not (map? (get opts :backend-options {}))
-    (usage! :invalid-backend-options {}))
+    (usage! :invalid-backend-options {})))
+
+(defn- check-target-option! [opts]
   (when (and (contains? opts :target) (not (symbol? (:target opts))))
-    (usage! :invalid-target {:target (:target opts)}))
+    (usage! :invalid-target {:target (:target opts)})))
+
+(defn- check-run-option-values! [opts]
   (let [run-options (get opts :run-options {})]
-    (when-let [unknown (seq (remove #{:test-cases :seed} (keys run-options)))]
+    (when-let [unknown (seq (remove run-option-keys (keys run-options)))]
       (usage! :unknown-run-options
               {:options (vec (sort-by pr-str unknown))}))
     (when (and (contains? run-options :test-cases)
@@ -99,7 +116,16 @@
       (usage! :invalid-test-cases {:test-cases (:test-cases run-options)}))
     (when (and (contains? run-options :seed)
                (not (integer? (:seed run-options))))
-      (usage! :invalid-seed {:seed (:seed run-options)})))
+      (usage! :invalid-seed {:seed (:seed run-options)}))))
+
+(defn- checked-options [opts]
+  (check-option-envelope! opts)
+  (check-law-selection! opts)
+  (check-domains-option! opts)
+  (check-coverage-options! opts)
+  (check-option-maps! opts)
+  (check-target-option! opts)
+  (check-run-option-values! opts)
   opts)
 
 (defn- checked-law-coverage [plan coverage]
