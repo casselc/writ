@@ -26,7 +26,8 @@
   rewrite it leaves with a TODO comment, and prints.  See
   docs/migrating-to-behaviour-graphs.md."
   (:require [clojure.string :as str]
-            [clojure.walk :as walk]))
+            [clojure.walk :as walk]
+            [writ.kind :as kind]))
 
 ;; bin/migrate_graph.clj, loaded without running it on our arguments
 (binding [*command-line-args* nil]
@@ -36,6 +37,41 @@
 (def ^:private migrate-graph @(resolve 'migrate-graph/migrate))
 
 (defn- head [f] (when (seq? f) (first f)))
+
+(defn- line-at
+  "One-based source line at character offset n."
+  [s n]
+  (inc (count (filter #{\newline} (subs s 0 n)))))
+
+(defn- contains-symbol?
+  [form sym]
+  (boolean (some #{sym} (tree-seq coll? seq form))))
+
+(defn- form-summary
+  [form]
+  (let [prefix (take 2 form)]
+    (str "(" (str/join " " prefix) " ...)")))
+
+(defn- reserved-refinement-todos
+  "Actionable diagnostics for legacy refinements whose names now belong to
+  Writ. Candidate forms are deliberately review locations, not claimed type
+  references: only the spec author can safely choose and apply the new name."
+  [source]
+  (let [forms (mapv (fn [[a b]] [a (read-string (subs source a b))])
+                    (form-spans source))]
+    (for [[_ form] forms
+          :let [nm (second form)]
+          :when (and (contains? '#{refine brand record-type} (head form))
+                     (symbol? nm)
+                     (or (contains? kind/base-types nm)
+                         (contains? kind/builtin-ctors (name nm))))]
+      (let [candidates (for [[at candidate] forms
+                             :when (contains-symbol? candidate nm)]
+                         (str "  line " (line-at source at) " " (form-summary candidate)))]
+        (str "`" (head form) " " nm "`: `" nm "` is reserved by this Writ version. Choose a"
+             " domain-specific type name and update its type references. Candidate top-level forms"
+             " containing `" nm "` (review each; no names were changed automatically):\n"
+             (str/join "\n" candidates))))))
 
 (defn state-name
   "The keyword writ names type t by as a state, as writ.spec.surface/state-name."
@@ -277,8 +313,9 @@
                    nil)))
         edits (sort-by first > (keep edit forms))
         _ (when (and (seq tested) (not-any? #(type-graph? (nth % 2)) forms)) (swap! used conj 'graph))
-        t (reduce (fn [s [a b t]] (str (subs s 0 a) t (subs s b))) s edits)]
-        [(if (seq edits) (refer-vector t @used) t) @todos]))))
+        t (reduce (fn [s [a b t]] (str (subs s 0 a) t (subs s b))) s edits)
+        t (if (seq edits) (refer-vector t @used) t)]
+        [t (into @todos (reserved-refinement-todos t))]))))
 
 (defn -main [& paths]
   (doseq [p paths]
