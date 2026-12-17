@@ -8,6 +8,7 @@
   Order carries meaning, as in bend: a def may reference only names defined
   earlier (no mutual recursion), a law may be cited only by a proof that comes
   after its own proof, and a law name is declared once."
+  (:refer-clojure :exclude [ns-refers])
   (:require [clojure.java.io :as io]
             [writ.arity :as arity]
             [writ.multi :as multi]
