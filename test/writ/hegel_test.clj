@@ -258,7 +258,9 @@
             {:target-mode :runtime
              :laws ['normalization-reaches-zero]}))]
     (is (:ok report))
-    (is (= :runtime (get-in @seen [:law-plan :target-mode])))
+    (is (= #{:writ/law-execution-plan :spec :target :types :laws}
+           (set (keys (:law-plan @seen))))
+        "runtime mode does not change the versioned plan shape")
     (is (= :runtime (get-in report [:provenance :target-mode])))
     (is (false? (get-in report
                         [:provenance :target-source-checked?])))))

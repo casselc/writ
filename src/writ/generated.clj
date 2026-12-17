@@ -396,7 +396,8 @@
   (checked-options opts)
   (when-not (symbol? spec-ns)
     (usage! :invalid-spec {:spec spec-ns}))
-  (let [plan (spec/law-execution-plan
+  (let [target-mode (or (:target-mode opts) :source-checked)
+        plan (spec/law-execution-plan
               spec-ns (select-keys opts [:target :laws :target-mode]))
         _ (checked-law-coverage plan (:law-coverage opts))
         compiled (checked-domains plan (:domains opts))
@@ -410,9 +411,9 @@
             :target (:target plan)
             :laws (:laws opts)
             :provenance {:domains (domain-provenance compiled)
-                         :target-mode (:target-mode plan)
+                         :target-mode target-mode
                          :target-source-checked?
-                         (= :source-checked (:target-mode plan))}}
+                         (= :source-checked target-mode)}}
            result)))
 
 (defn check-laws!

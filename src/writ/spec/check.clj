@@ -794,7 +794,6 @@
             {:writ/law-execution-plan 2
              :spec spec-ns
              :target target
-             :target-mode (:target-mode opts)
              :types (law-type-descriptors (:tenv st) laws)
              :laws laws}))))))
 

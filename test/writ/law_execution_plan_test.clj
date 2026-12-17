@@ -23,7 +23,6 @@
               {:laws ['normalization-reaches-zero]
                :target-mode :runtime})]
     (is (= :static-check-failed (:reason (ex-data default-error))))
-    (is (= :runtime (:target-mode plan)))
     (is (= {:result :pass :path :unconditional}
            ((get-in plan [:laws 0 :evaluate!]) [7]))))
   (is (false? (:ok (spec/check 'writ.spec-demo.runtime-target-spec
@@ -44,7 +43,6 @@
     (is (= 2 (:writ/law-execution-plan plan)))
     (is (= 'writ.spec-demo.kernel-laws-spec (:spec plan)))
     (is (= 'writ.spec-demo.kernel-laws (:target plan)))
-    (is (= :source-checked (:target-mode plan)))
     (is (= {} (:types plan)))
     (is (= 'add-commutes (:id law)))
     (is (= [{:name 'a :type 'Int} {:name 'b :type 'Int}]

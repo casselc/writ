@@ -336,7 +336,8 @@
   (checked-law-opts opts)
   (when-not (symbol? spec-ns)
     (usage! :invalid-spec {:spec spec-ns}))
-  (let [plan (check/law-execution-plan
+  (let [target-mode (or (:target-mode opts) :source-checked)
+        plan (check/law-execution-plan
               spec-ns (select-keys opts [:target :laws :target-mode]))
         {:keys [compile-laws] :as backend} (resolve-law-backend)
         compiled (compile-laws plan
@@ -354,9 +355,9 @@
      :target (:target plan)
      :laws (:laws opts)
      :provenance (assoc (:provenance compiled)
-                        :target-mode (:target-mode plan)
+                        :target-mode target-mode
                         :target-source-checked?
-                        (= :source-checked (:target-mode plan)))
+                        (= :source-checked target-mode))
      :runs runs}))
 
 (defn check-laws!
