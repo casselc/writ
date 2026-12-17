@@ -6,6 +6,7 @@
   owns generation and shrinking. Malli support is optional and resolved only
   when requested."
   (:require [clojure.test.check :as tc]
+            [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
             [writ.hegel :as hegel]
             [writ.spec :as spec]))
@@ -165,53 +166,87 @@
                    expected-set (set expected)]
                (when-not (map? provided)
                  (usage! :invalid-law-domains {:law id :domains provided}))
-               (let [actual-set (set (keys provided))]
-                 (when-not (= expected-set actual-set)
-                   (usage! :domain-binding-mismatch
-                           {:law id
-                            :missing (vec (sort-by str
-                                                   (remove actual-set expected-set)))
-                            :unknown (vec (sort-by str
-                                                   (remove expected-set actual-set)))})))
                [id
-                (mapv
-                 (fn [binding]
-                   (let [descriptor (get provided binding)]
-                     (when-not (and (map? descriptor)
-                                    (= #{:malli} (set (keys descriptor))))
-                       (usage! :invalid-domain
-                               {:law id :binding binding
-                                :domain descriptor
-                                :supported [:malli]}))
-                     {:binding binding
-                      :kind :malli
-                      :schema (:malli descriptor)}))
-                 expected)])))
+                (if (= #{:malli} (set (keys provided)))
+                  {:shape :binding-map
+                   :bindings expected
+                   :kind :malli
+                   :schema (:malli provided)}
+                  (do
+                    (let [actual-set (set (keys provided))]
+                      (when-not (= expected-set actual-set)
+                        (usage! :domain-binding-mismatch
+                                {:law id
+                                 :missing (vec (sort-by str
+                                                        (remove actual-set expected-set)))
+                                 :unknown (vec (sort-by str
+                                                        (remove expected-set actual-set)))})))
+                    {:shape :bindings
+                     :bindings expected
+                     :domains
+                     (mapv
+                      (fn [binding]
+                        (let [descriptor (get provided binding)]
+                          (when-not (and (map? descriptor)
+                                         (= #{:malli} (set (keys descriptor))))
+                            (usage! :invalid-domain
+                                    {:law id :binding binding
+                                     :domain descriptor
+                                     :supported [:malli]}))
+                          {:binding binding
+                           :kind :malli
+                           :schema (:malli descriptor)}))
+                      expected)}))])))
           (:laws plan))))
 
 (defn- domain-provenance [compiled]
   (into (sorted-map)
-        (map (fn [[law domains]]
-               [law (mapv #(select-keys % [:binding :kind]) domains)]))
+        (map (fn [[law domain]]
+               [law
+                (if (= :binding-map (:shape domain))
+                  (select-keys domain [:shape :kind :bindings])
+                  (mapv #(select-keys % [:binding :kind])
+                        (:domains domain)))]))
         compiled))
 
 (defn- test-check-malli-capabilities []
   {:generator (resolve-symbol 'malli.generator/generator :malli)
    :validate (resolve-symbol 'malli.core/validate :malli)})
 
-(defn- hegel-malli-capabilities []
-  {:generator (resolve-symbol 'hegel.malli/generator :jolt-hegel)
-   :tuple* (resolve-symbol 'hegel.generator/tuple* :jolt-hegel)
-   :validate (resolve-symbol 'malli.core/validate :malli)})
+(defn- hegel-malli-capabilities [binding-map?]
+  (cond-> {:generator (resolve-symbol 'hegel.malli/generator :jolt-hegel)
+           :tuple* (resolve-symbol 'hegel.generator/tuple* :jolt-hegel)
+           :validate (resolve-symbol 'malli.core/validate :malli)}
+    binding-map?
+    (assoc :fmap (resolve-symbol 'hegel.generator/fmap :jolt-hegel))))
 
-(defn- schema-verdict [validate domains input]
-  (let [bindings
-        (into (sorted-map)
-              (map (fn [{:keys [binding schema]}]
-                     [binding (boolean (validate schema (get input binding)))]))
-              domains)]
-    {:valid? (every? true? (vals bindings))
-     :bindings bindings}))
+(defn- checked-binding-values [law bindings input]
+  (when-not (map? input)
+    (usage! :invalid-binding-map-value
+            {:law law :expected-bindings bindings :value input}))
+  (let [expected (set bindings)
+        actual (set (keys input))]
+    (when-not (= expected actual)
+      (usage! :binding-map-key-mismatch
+              {:law law
+               :missing (vec (sort-by str (remove actual expected)))
+               :unknown (vec (sort-by str (remove expected actual)))})))
+  (mapv input bindings))
+
+(defn- values->input [{:keys [bindings]} values]
+  (zipmap bindings values))
+
+(defn- schema-verdict [validate domain input]
+  (if (= :binding-map (:shape domain))
+    {:valid? (boolean (validate (:schema domain) input))
+     :shape :binding-map}
+    (let [bindings
+          (into (sorted-map)
+                (map (fn [{:keys [binding schema]}]
+                       [binding (boolean (validate schema (get input binding)))]))
+                (:domains domain))]
+      {:valid? (every? true? (vals bindings))
+       :bindings bindings})))
 
 (defn- quick-check [test-cases property options]
   (apply tc/quick-check test-cases property (mapcat identity options)))
@@ -261,12 +296,23 @@
      :checks checks
      :passed? (and confirmed? (every? :passed? checks))}))
 
-(defn- test-check-coverage [plan-law generators test-cases options requirements]
+(defn- test-check-input [law domain generator]
+  (if (= :binding-map (:shape domain))
+    {:generators
+     [(gen/fmap #(checked-binding-values law (:bindings domain) %)
+                (generator (:schema domain)))]
+     :values first}
+    {:generators (mapv #(generator (:schema %)) (:domains domain))
+     :values vec}))
+
+(defn- test-check-coverage [plan-law generators generated->values
+                            test-cases options requirements]
   (let [counts (atom (empty-path-counts))
         property (prop/for-all* generators
-                   (fn [& values]
+                   (fn [& generated]
                      (swap! counts observe-verdict
-                            ((:evaluate! plan-law) (vec values)))
+                            ((:evaluate! plan-law)
+                             (generated->values generated)))
                      true))
         result (quick-check test-cases property options)
         confirmed? (and (true? (:pass? result))
@@ -274,22 +320,24 @@
     (coverage-verdict (:id plan-law) (get-in plan-law [:logic :kind])
                       @counts requirements confirmed?)))
 
-(defn- test-check-law [plan-law domains run-options backend-options
+(defn- test-check-law [plan-law domain run-options backend-options
                        capabilities requirements]
   (let [{:keys [generator validate]} capabilities
-        generators (mapv #(generator (:schema %)) domains)
+        {:keys [generators] :as generated-input}
+        (test-check-input (:id plan-law) domain generator)
+        generated->values (:values generated-input)
         property (prop/for-all* generators
-                   (fn [& values]
+                   (fn [& generated]
                      (not= :fail (:result ((:evaluate! plan-law)
-                                           (vec values))))))
+                                           (generated->values generated))))))
         test-cases (get run-options :test-cases 100)
         options (cond-> backend-options
                   (contains? run-options :seed)
                   (assoc :seed (:seed run-options)))
         result (quick-check test-cases property options)
         coverage (when requirements
-                   (test-check-coverage plan-law generators test-cases
-                                        options requirements))
+                   (test-check-coverage plan-law generators generated->values
+                                        test-cases options requirements))
         ok (and (true? (:pass? result))
                 (or (nil? coverage) (:passed? coverage)))]
     (cond-> {:law (:id plan-law)
@@ -301,11 +349,12 @@
       (not (:pass? result))
       (assoc
        :failure
-       (let [values (vec (or (get-in result [:shrunk :smallest])
-                             (:fail result)))
-             input (zipmap (map :binding domains) values)]
+       (let [values (generated->values
+                     (or (get-in result [:shrunk :smallest])
+                         (:fail result)))
+             input (values->input domain values)]
          {:input input
-          :schema (schema-verdict validate domains input)
+          :schema (schema-verdict validate domain input)
           :writ-verdict ((:evaluate! plan-law) values)})))))
 
 (defn- test-check-laws [plan compiled opts]
@@ -325,25 +374,32 @@
      :runs runs
      :backend-report {:results runs}}))
 
-(defn- hegel-input-generators [compiled {:keys [generator tuple*]}]
-    (into {}
-          (map (fn [[law domains]]
-                 [law (tuple* (mapv #(generator (:schema %)) domains))]))
-          compiled))
+(defn- hegel-input-generators [compiled {:keys [generator fmap tuple*]}]
+  (into {}
+        (map (fn [[law domain]]
+               [law
+                (if (= :binding-map (:shape domain))
+                  (fmap #(checked-binding-values law (:bindings domain) %)
+                        (generator (:schema domain)))
+                  (tuple* (mapv #(generator (:schema %))
+                                (:domains domain))))]))
+        compiled))
 
-(defn- hegel-failure [run domains validate]
+(defn- hegel-failure [run domain validate]
   (let [result (:result run)
         failure (or (first (:failures result)) (first (:final result)))
         data (some-> failure :exception ex-data)
         input (:input data)]
     (when failure
       {:input input
-       :schema (schema-verdict validate domains input)
+       :schema (schema-verdict validate domain input)
        :reproduced? (:reproduced? failure)
        :origin (:hegel/origin data)})))
 
 (defn- hegel-laws [spec-ns compiled opts]
-  (let [{:keys [validate] :as capabilities} (hegel-malli-capabilities)
+  (let [binding-map? (some #(= :binding-map (:shape %)) (vals compiled))
+        {:keys [validate] :as capabilities}
+        (hegel-malli-capabilities binding-map?)
         input-generators (hegel-input-generators compiled capabilities)
         backend-report
         (hegel/check-laws
@@ -378,9 +434,20 @@
   "Check selected Writ laws using caller-owned Malli domains.
 
   `:backend` is `:test-check` or `:hegel`. `:domains` maps every selected law
-  to every quantified binding, for example:
+  either to every quantified binding:
 
     {'roundtrips {'user {:malli User}}}
+
+  or to one Malli schema for the complete symbol-keyed binding map:
+
+    {'ordered {:malli [:map
+                       ['lower :int]
+                       ['upper :int]]}}
+
+  A whole-binding schema is useful when one portable domain should govern the
+  complete input. It does not make arbitrary relational Malli predicates
+  portable; use an engine-specific generator when values must be constructed
+  dependently.
 
   Portable `:run-options` are `:test-cases` and `:seed`. The explicit
   `:target-mode :runtime` runs an external target without statically qualifying
