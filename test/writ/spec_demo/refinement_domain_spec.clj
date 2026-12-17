@@ -7,9 +7,14 @@
   (<= (Math/abs x) 1000.0)
   {:generate {:kind :range :min -1000.0 :max 1000.0}})
 
-(data Proposal (Proposal Prio))
+(refine Proposal {:op Keyword, :priority Prio}
+  {:generate {:kind :base}})
+
+(data PriorityBox (PriorityBox Prio))
 
 (ann echo [Prio -> Prio])
+(ann echo-proposal [Proposal -> Proposal])
+(ann echo-proposals [(List Proposal) -> (List Proposal)])
 
 (law priorities-round-trip
   (forall [priority Prio]
@@ -17,4 +22,12 @@
 
 (law nested-priorities-retain-their-shape
   (forall [proposal Proposal]
-    (= :Proposal (first proposal))))
+    (= proposal (echo-proposal proposal))))
+
+(law range-refinements-still-nest-in-data
+  (forall [box PriorityBox]
+    (= :PriorityBox (first box))))
+
+(law proposal-lists-round-trip
+  (forall [proposals (List Proposal)]
+    (= proposals (echo-proposals proposals))))

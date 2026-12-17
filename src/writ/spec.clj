@@ -563,6 +563,9 @@
   External generated-law runners can share a portable bounded Double sampler:
   (refine Prio [x Double] (<= (abs x) 1000.0)
     {:generate {:kind :range :min -1000.0 :max 1000.0}}).
+  A literal-true refinement can reuse its portable base generator:
+  (refine Proposal {:op Keyword, :priority Prio}
+    {:generate {:kind :base}}).
   The predicate remains the definition of the type; `:generate` only describes
   values to try."
   [nm binder & [pred opts]]
@@ -579,15 +582,15 @@
   (when (or (contains? kind/base-types nm) (contains? kind/builtin-ctors (name nm)))
     (fail! "`refine " nm "`: " nm " is a built-in type; give the refinement a name of its own"))
   (let [[v base] binder
-        opts (refinement/checked-options nm base opts)
-        pred-name (symbol (str nm "?"))
         ;; an Index's keys and unique fields are part of what a value of it
         ;; is, so a landing in a refinement of one must keep them
         pred (if (and (kind/index-type? base) (keyword? (second base)))
                (let [{k :key u :unique} (kind/index-parts base)
                      own (list 'writ.spec/indexed? k u v)]
                  (if (true? pred) own (list 'and own pred)))
-               pred)]
+               pred)
+        opts (refinement/checked-options nm base pred opts)
+        pred-name (symbol (str nm "?"))]
     `(do (defn ~pred-name ~(str "Is `" v "` a " nm "?") [~v] ~pred)
          (-register! '~(ns-name *ns*) :refine '~(cond-> {:name nm :var v :base base :pred pred
                                                          :pred-name pred-name}

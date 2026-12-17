@@ -307,18 +307,23 @@
   (let [plan (spec/law-execution-plan
               'writ.spec-demo.refinement-domain-spec
               {:laws ['priorities-round-trip
-                      'nested-priorities-retain-their-shape]})
+                      'nested-priorities-retain-their-shape
+                      'proposal-lists-round-trip]})
         priority-generator
         (#'writ.generated/writ-type-generator (:types plan) 'Prio #{})
         proposal-generator
         (#'writ.generated/writ-type-generator (:types plan) 'Proposal #{})
+        proposal-list-generator
+        (#'writ.generated/writ-type-generator (:types plan) '(List Proposal) #{})
         priorities (gen/sample priority-generator 200)
         proposals (gen/sample proposal-generator 200)
+        proposal-lists (gen/sample proposal-list-generator 200)
         report (generated/check-laws
                 'writ.spec-demo.refinement-domain-spec
                 {:backend :test-check
                  :laws ['priorities-round-trip
-                        'nested-priorities-retain-their-shape]
+                        'nested-priorities-retain-their-shape
+                        'proposal-lists-round-trip]
                  :domains {:from :writ}
                  :run-options {:test-cases 80 :seed 17}})]
     (is (= 3 (:writ/law-execution-plan plan)))
@@ -326,14 +331,52 @@
                       (= % %)
                       (<= -1000.0 % 1000.0))
                 priorities))
-    (is (every? #(and (= :Proposal (first %))
-                      (double? (second %))
-                      (<= -1000.0 (second %) 1000.0))
+    (is (every? #(and (= #{:op :priority} (set (keys %)))
+                      (keyword? (:op %))
+                      (double? (:priority %))
+                      (<= -1000.0 (:priority %) 1000.0))
                 proposals))
+    (is (every? #(every? (fn [proposal]
+                           (and (keyword? (:op proposal))
+                                (<= -1000.0 (:priority proposal) 1000.0)))
+                         %)
+                proposal-lists))
     (is (:ok report))
     (is (= #{'priorities-round-trip
-             'nested-priorities-retain-their-shape}
+             'nested-priorities-retain-their-shape
+             'proposal-lists-round-trip}
            (set (map :law (:runs report)))))))
+
+(deftest transparent-refinement-failures-shrink-through-the-base-shape
+  (let [run (get-in
+             (generated/check-laws
+              'writ.spec-demo.refinement-domain-spec
+              {:backend :test-check
+               :target 'writ.spec-demo.refinement-domain-drift
+               :target-mode :runtime
+               :laws ['proposal-lists-round-trip]
+               :domains {:from :writ}
+               :run-options {:test-cases 80 :seed 17}})
+             [:runs 0])
+        proposals (get-in run [:failure :input 'proposals])]
+    (is (false? (:ok run)))
+    (is (seq proposals))
+    (is (every? #(and (keyword? (:op %))
+                      (<= -1000.0 (:priority %) 1000.0))
+                proposals))
+    (is (true? (get-in run [:failure :domain :valid?])))
+    (is (= :fail (get-in run [:failure :writ-verdict :result])))))
+
+(deftest transparent-refinement-alias-cycles-are-not-generated
+  (let [types {'A {:kind :refinement :base 'B :generate {:kind :base}}
+               'B {:kind :refinement :base 'A :generate {:kind :base}}}
+        error (error-of
+               #(#'writ.generated/writ-law-generators
+                 {:types types}
+                 {:id 'cycle}
+                 {:bindings ['x] :types ['A] :overrides {}}))]
+    (is (= :unsupported-writ-domain (:reason (ex-data error))))
+    (is (= 'A (:declared-type (ex-data error))))))
 
 (deftest generated-refinement-failures-shrink-within-the-declared-range
   (let [run (get-in

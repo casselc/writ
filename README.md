@@ -179,6 +179,19 @@ descriptor, or an unsupported recursive form, is rejected with the binding
 and declared type; it is never silently widened or implemented as a
 starvation-prone filter.
 
+A transparent refinement whose predicate is literally `true` can instead
+reuse the portable generator for its base type:
+
+```clojure
+(refine Proposal {:op Keyword, :priority Prio}
+  {:generate {:kind :base}})
+```
+
+The base remains the single structural declaration: maps, collections, data,
+and nested generated refinements compose without restating a schema under
+`:generate`. Writ rejects `:base` on any non-`true` predicate rather than
+filtering values or weakening the refinement.
+
 If only some binders need narrower, refined, or application-owned domains,
 override those Malli schemas and keep deriving the rest:
 

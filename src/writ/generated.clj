@@ -417,13 +417,15 @@
   (when-let [{:keys [kind base generate]} (get types declared-type)]
     (when (and (= :refinement kind)
                (empty? arguments)
-               (not (contains? stack declared-type))
-               (= 'Double base)
-               (= :range (:kind generate)))
-      (gen/double* {:min (:min generate)
-                    :max (:max generate)
-                    :infinite? false
-                    :NaN? false}))))
+               (not (contains? stack declared-type)))
+      (case (:kind generate)
+        :base (writ-type-generator types base (conj stack declared-type))
+        :range (when (= 'Double base)
+                 (gen/double* {:min (:min generate)
+                               :max (:max generate)
+                               :infinite? false
+                               :NaN? false}))
+        nil))))
 
 (defn- writ-type-generator [types type stack]
   (or (simple-writ-generator type)
@@ -823,8 +825,10 @@
   profile covers common scalar, literal, collection, record, and directly
   recursive data shapes. A refinement over `Double` may declare a portable,
   finite inclusive `{:generate {:kind :range :min ... :max ...}}` sampler;
-  it compiles directly or nested in data. Other refinements and unsupported
-  recursive forms require explicit domains rather than a silent approximation.
+  a literal-true refinement may use `{:generate {:kind :base}}` to reuse that
+  structural base. Both compile directly or nested in collections and data.
+  Other refinements and unsupported recursive forms require explicit domains
+  rather than a silent approximation.
 
   A whole-binding schema is useful when one portable domain should govern the
   complete input. It does not make arbitrary relational Malli predicates
