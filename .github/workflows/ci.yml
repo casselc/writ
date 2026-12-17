@@ -105,3 +105,9 @@ jobs:
           restore-keys: writ-cache-${{ matrix.example }}-
       - name: ${{ matrix.example }}
         run: cd examples && jolt -M:test ${{ matrix.example }}.core-test
+
+  # Writ owns this optional contract. The ordinary library keeps no Hegel or
+  # Malli runtime dependency; each backend gets a fresh process because the
+  # rewrite generators are constructed when their namespaces load.
+  jolt-hegel-interop:
+    uses: ./.github/workflows/jolt-hegel-interop.yml

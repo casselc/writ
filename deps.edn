@@ -1,9 +1,23 @@
 {:paths ["src" "resources"]
+ :mvn/repos {"central" {:url "https://repo.maven.apache.org/maven2/"}}
  :deps  {org.clojure/test.check {:mvn/version "1.1.3"}}
 
  :aliases
  {:test {:extra-paths ["test"]
          :main-opts   ["-m" "writ.test-runner"]}
+  ;; Optional interoperability qualification only. Neither jolt-hegel nor
+  ;; Malli is part of Writ's runtime dependency surface.
+  :interop-test
+  {:extra-paths ["test"]
+   :extra-deps
+   {io.github.chucklehead-dev/jolt-hegel
+    {:git/url "https://github.com/chucklehead-dev/jolt-hegel.git"
+     :git/sha "651926cd9d62cfd098064b4a31c8f17593fd4ee1"}
+    metosin/malli {:mvn/version "0.20.4"}}}
+  ;; The test.check half uses Malli's JVM generator. Keep Clojure itself out
+  ;; of the Jolt interoperability basis.
+  :interop-jvm-test
+  {:extra-deps {org.clojure/clojure {:mvn/version "1.12.7"}}}
   ;; jolt -M:bench test/writ/spec_demo: the prover over the demo specs
   :bench {:extra-paths ["test"]
           :main-opts   ["-m" "writ.bench"]}
