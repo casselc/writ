@@ -25,9 +25,11 @@
   "hegel.writ/law-failed/writ.spec-demo.backend-law-spec/clamp-stays-in-range")
 
 (def ^:private law-domains
-  {law {'x {:malli :int}
-        'lo {:malli :int}
-        'hi {:malli :int}}})
+  {law
+   {:malli [:map {:closed true}
+            ['x :int]
+            ['lo :int]
+            ['hi :int]]}})
 
 (def ^:private law-coverage
   {law {:min-hypothesis-true 5

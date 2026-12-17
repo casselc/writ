@@ -163,8 +163,9 @@ Malli and select either stock test.check or jolt-hegel at the call site:
 
 Writ owns the selected law, binding order, target invocation, and verdict.
 Malli owns the value domain. The selected runner owns generation and shrinking.
-Every selected law and binder must have exactly one domain, so a misspelled or
-silently unused schema is rejected before either optional integration loads.
+Every selected law must have either one domain per binder or one whole-binding
+domain, so a misspelled or silently unused schema is rejected before either
+optional integration loads.
 The returned Writ envelope has the same top-level verdict and per-law summary
 for both backends; backend-specific replay and diagnostics remain available in
 `:backend-report`. Raw schemas and generator objects are not returned.
@@ -174,6 +175,24 @@ uses Malli's normal JVM generator stack. The `:hegel` backend resolves
 `hegel.malli/generator`, so the same schema can drive native generation on
 Jolt without loading Malli's test.check adapter. A generated pass remains
 evidence rather than proof.
+
+When relationships are easier to express over the complete input, give the law
+one closed, symbol-keyed binding-map schema instead of one schema per binder:
+
+```clojure
+{:domains
+ {'priority-wins
+  {:malli [:map {:closed true}
+           ['left Operator]
+           ['right Operator]
+           ['left-priority Priority]
+           ['right-priority Priority]]}}}
+```
+
+Writ validates the generated keys and projects the map into the law's declared
+binding order. The schema is shared unchanged by test.check and Hegel. This
+supports bounded domains where useful combinations occur naturally; it does
+not turn arbitrary Malli predicates into portable dependent generators.
 
 By default, generated checks retain Writ's static qualification of the target
 source. For an external, recursive, or macro-heavy implementation that Writ

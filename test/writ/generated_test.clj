@@ -3,12 +3,17 @@
             [clojure.test.check.generators :as gen]
             [writ.generated :as generated]
             [writ.hegel :as hegel]
+            [writ.spec-demo.backend-law-drift]
+            [writ.spec-demo.backend-law-spec]
             [writ.spec-demo.kernel-laws-spec]
             [writ.spec-demo.runtime-target-spec]))
 
 (def domains
   {'add-commutes {'a {:malli :integer}
                   'b {:malli :integer}}})
+
+(def whole-domain
+  {'add-commutes {:malli ::binding-map}})
 
 (defn- error-of [f]
   (try (f) nil (catch Throwable error error)))
@@ -26,10 +31,20 @@
         (gen/choose -20 20)))
     'malli.core/validate (fn [_ value] (integer? value))))
 
+(defn- whole-test-check-resolver [values]
+  (fn [sym _]
+    (condp = sym
+      'malli.generator/generator (fn [_] (gen/elements values))
+      'malli.core/validate
+      (fn [_ value]
+        (= #{'a 'b} (set (keys value)))))))
+
 (defn- hegel-resolver [sym _]
   (condp = sym
     'hegel.malli/generator (fn [schema] [:hegel-malli schema])
     'malli.core/validate (fn [_ value] (integer? value))
+    'hegel.generator/fmap (fn [f generator]
+                            {:fmap f :generator generator})
     'hegel.generator/tuple* (fn [generators] {:tuple generators})))
 
 (deftest test-check-runs-a-writ-law-from-binding-domains
@@ -49,6 +64,53 @@
                               {:binding 'b :kind :malli}]}
               (get-in report [:provenance :domains])))
        (is (not (contains? report :domains))))))
+
+(deftest test-check-runs-a-writ-law-from-one-binding-map-domain
+  (with-resolver
+    (whole-test-check-resolver [{'b 2 'a 1} {'a -3 'b 7}])
+    #(let [report (generated/check-laws
+                   'writ.spec-demo.kernel-laws-spec
+                   {:backend :test-check
+                    :laws ['add-commutes]
+                    :domains whole-domain
+                    :run-options {:test-cases 12 :seed 17}})]
+       (is (:ok report))
+       (is (= {'add-commutes
+               {:shape :binding-map
+                :kind :malli
+                :bindings ['a 'b]}}
+              (get-in report [:provenance :domains]))))))
+
+(deftest test-check-reports-a-minimized-whole-binding-map
+  (let [smallest {'x 0 'lo 0 'hi 0}
+        resolver
+        (fn [sym _]
+          (condp = sym
+            'malli.generator/generator
+            (fn [_] (gen/elements [smallest {'x 20 'lo -10 'hi 10}]))
+            'malli.core/validate
+            (fn [_ value]
+              (and (= #{'x 'lo 'hi} (set (keys value)))
+                   (every? integer? (vals value))))))]
+    (with-resolver
+      resolver
+      #(let [run
+             (get-in
+              (generated/check-laws
+               'writ.spec-demo.backend-law-spec
+               {:backend :test-check
+                :target 'writ.spec-demo.backend-law-drift
+                :target-mode :runtime
+                :laws ['clamp-stays-in-range]
+                :domains
+                {'clamp-stays-in-range {:malli ::clamp-binding-map}}
+                :run-options {:test-cases 10 :seed 17}})
+              [:runs 0])]
+         (is (false? (:ok run)))
+         (is (= smallest (get-in run [:failure :input])))
+         (is (= {:valid? true :shape :binding-map}
+                (get-in run [:failure :schema])))
+         (is (= :fail (get-in run [:failure :writ-verdict :result])))))))
 
 (deftest generated-runtime-target-mode-is-reported
   (with-resolver
@@ -97,6 +159,82 @@
            (is (= :runtime (get-in report [:provenance :target-mode])))
            (is (false? (get-in report
                                [:provenance :target-source-checked?]))))))))
+
+(deftest hegel-maps-one-binding-map-domain-to-law-order
+  (let [seen (atom nil)
+        resolver
+        (fn [sym _]
+          (condp = sym
+            'hegel.malli/generator (fn [schema] [:hegel-malli schema])
+            'malli.core/validate (fn [_ value] (map? value))
+            'hegel.generator/fmap (fn [f generator]
+                                    {:fmap f :generator generator})
+            'hegel.generator/tuple* (fn [generators] {:tuple generators})))
+        backend-report
+        {:ok true :status :passed
+         :runs [{:law 'add-commutes :ok true :status :passed
+                 :result {:seed "17"}}]}]
+    (with-resolver
+      resolver
+      #(with-redefs [hegel/check-laws
+                     (fn [_ opts]
+                       (reset! seen opts)
+                       backend-report)]
+         (let [report (generated/check-laws
+                       'writ.spec-demo.kernel-laws-spec
+                       {:backend :hegel
+                        :laws ['add-commutes]
+                        :domains whole-domain})
+               input-generator
+               (get-in @seen [:input-generators 'add-commutes])]
+           (is (:ok report))
+           (is (= [:hegel-malli ::binding-map]
+                  (:generator input-generator)))
+           (is (= [1 2] ((:fmap input-generator) {'b 2 'a 1}))))))))
+
+(deftest hegel-failures-retain-the-binding-map-for-either-domain-shape
+  (let [input {'a 1 'b 2}
+        resolver
+        (fn [sym _]
+          (condp = sym
+            'hegel.malli/generator (fn [schema] [:hegel-malli schema])
+            'malli.core/validate
+            (fn [schema value]
+              (if (= ::binding-map schema)
+                (= #{'a 'b} (set (keys value)))
+                (integer? value)))
+            'hegel.generator/fmap (fn [f generator]
+                                    {:fmap f :generator generator})
+            'hegel.generator/tuple* (fn [generators] {:tuple generators})))
+        backend-report
+        {:ok false :status :failed
+         :runs [{:law 'add-commutes :ok false :status :failed
+                 :result
+                 {:seed "17"
+                  :failures
+                  [{:exception
+                    (ex-info "law failed"
+                             {:input input :hegel/origin "law/add-commutes"})
+                    :reproduced? true}]}}]}]
+    (with-resolver
+      resolver
+      #(with-redefs [hegel/check-laws (fn [& _] backend-report)]
+         (doseq [[domain expected-schema]
+                 [[domains {:valid? true
+                            :bindings (sorted-map 'a true 'b true)}]
+                  [whole-domain {:valid? true :shape :binding-map}]]]
+           (let [failure
+                 (get-in
+                  (generated/check-laws
+                   'writ.spec-demo.kernel-laws-spec
+                   {:backend :hegel
+                    :laws ['add-commutes]
+                    :domains domain})
+                  [:runs 0 :failure])]
+             (is (= input (:input failure)))
+             (is (= expected-schema (:schema failure)))
+             (is (true? (:reproduced? failure)))
+             (is (= "law/add-commutes" (:origin failure)))))))))
 
 (deftest test-check-reports-semantic-paths-and-rejects-vacuity
   (let [mixed {'clamp-stays-in-range
@@ -203,6 +341,22 @@
       (is (= :domain-binding-mismatch (:reason (ex-data error))))
       (is (= ['b] (:missing (ex-data error))))
       (is (= ['not-b] (:unknown (ex-data error)))))))
+
+(deftest whole-binding-domains-must-generate-every-binding-exactly
+  (let [error
+        (with-resolver
+          (whole-test-check-resolver [{:a 1 :b 2}])
+          #(error-of
+            (fn []
+              (generated/check-laws
+               'writ.spec-demo.kernel-laws-spec
+               {:backend :test-check
+                :laws ['add-commutes]
+                :domains whole-domain
+                :run-options {:test-cases 1 :seed 17}}))))]
+    (is (= :binding-map-key-mismatch (:reason (ex-data error))))
+    (is (= ['a 'b] (:missing (ex-data error))))
+    (is (= [:a :b] (:unknown (ex-data error))))))
 
 (deftest integrations-are-resolved-only-after-domain-validation
   (let [resolved? (atom false)
