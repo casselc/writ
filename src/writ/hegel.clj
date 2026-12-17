@@ -246,6 +246,7 @@
   (when-not (map? opts)
     (usage! :invalid-options {:options opts}))
   (when-let [unknown (seq (remove #{:target :target-mode :laws :input-generators
+                                    :binding-generators
                                     :law-coverage :run-options}
                                   (keys opts)))]
     (usage! :unknown-options {:options (vec (sort-by pr-str unknown))}))
@@ -263,6 +264,9 @@
   (when (and (contains? opts :input-generators)
              (not (map? (:input-generators opts))))
     (usage! :invalid-input-generators {}))
+  (when (and (contains? opts :binding-generators)
+             (not (map? (:binding-generators opts))))
+    (usage! :invalid-binding-generators {}))
   (when (contains? opts :law-coverage)
     (let [coverage (:law-coverage opts)
           selected (set (:laws opts))]
@@ -320,7 +324,8 @@
   `:input-generators` entries override individual laws with one opaque Hegel
   generator producing the complete vector of quantified binding values.
   Whole-input overrides can correlate values and shrink the binding environment
-  together. `:target` selects an alternate implementation and `:run-options`
+  together. `:binding-generators` sparsely override named bindings while Hegel
+  derives the remaining portable types. `:target` selects an alternate implementation and `:run-options`
   are applied to every independent Hegel run. `:target-mode :runtime`
   explicitly skips static source qualification for an external target; the
   default is `:source-checked`. Optional `:law-coverage` maps a
@@ -341,10 +346,9 @@
               spec-ns (select-keys opts [:target :laws :target-mode]))
         {:keys [compile-laws] :as backend} (resolve-law-backend)
         compiled (compile-laws plan
-                               (cond-> {}
-                                 (contains? opts :input-generators)
-                                 (assoc :input-generators
-                                        (:input-generators opts))))
+                               (select-keys opts
+                                            [:input-generators
+                                             :binding-generators]))
         runs (mapv #(run-law backend spec-ns opts %) (:properties compiled))
         ok (every? :ok runs)]
     {:writ/hegel format-version

@@ -9,6 +9,10 @@
   independently through test.check or jolt-hegel. The portable profile records
   declared-type provenance, does not load Malli, and rejects refinements or
   unsupported recursion before either backend starts instead of widening them.
+- `{:domains {:from :writ :overrides ...}}` can replace only refined or
+  application-owned binders with Malli while both engines derive their
+  portable siblings in declaration order. Whole-binding overrides remain
+  available for correlated inputs, and evidence identifies each source.
 - Writ's internal rewrite-rule, ground-term, and model qualifications can run
   from unchanged source through test.check (the default) or optional
   jolt-hegel. Select `WRIT_PROPERTY_BACKEND=hegel` before loading rewrite

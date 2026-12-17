@@ -22,7 +22,7 @@
 (def ^:private coverage-count-keys
   [:min-hypothesis-true :min-hypothesis-false :min-conclusion-checks])
 (def ^:private run-option-keys #{:test-cases :seed})
-(def ^:private derived-domain-keys #{:from})
+(def ^:private derived-domain-keys #{:from :overrides})
 (def ^:private derived-domain-profile :portable-structural-v1)
 
 (defn- usage! [reason data]
@@ -152,6 +152,32 @@
                                                  :max-discard-ratio])))})))
     coverage))
 
+(declare checked-binding-domain)
+
+(defn- checked-derived-override [{:keys [id bindings]} override]
+  (let [names (mapv :name bindings)
+        known (set names)]
+    (when-not (map? override)
+      (usage! :invalid-derived-law-override {:law id :override override}))
+    (if (= #{:malli} (set (keys override)))
+      {:shape :binding-map :bindings names
+       :kind :malli :schema (:malli override)}
+      (let [unknown (vec (sort-by str (remove known (keys override))))]
+        (when (seq unknown)
+          (usage! :unknown-derived-binding-overrides
+                  {:law id :bindings unknown}))
+        (when (empty? override)
+          (usage! :empty-derived-law-override {:law id}))
+        {:shape :mixed
+         :bindings names
+         :types (mapv :type bindings)
+         :overrides
+         (into {}
+               (map (fn [[binding _]]
+                      (let [domain (checked-binding-domain id override binding)]
+                        [binding (dissoc domain :binding)])))
+               override)}))))
+
 (defn- derived-domains [plan domains]
   (when-let [unknown (seq (remove derived-domain-keys (keys domains)))]
     (usage! :unknown-derived-domain-options
@@ -159,12 +185,22 @@
   (when-not (= :writ (:from domains))
     (usage! :invalid-derived-domain-source
             {:source (:from domains) :supported [:writ]}))
-  (into {}
-        (map (fn [{:keys [id bindings]}]
-               [id {:shape :writ
-                    :bindings (mapv :name bindings)
-                    :types (mapv :type bindings)}]))
-        (:laws plan)))
+  (let [overrides (get domains :overrides {})]
+    (when-not (map? overrides)
+      (usage! :invalid-derived-overrides {:overrides overrides}))
+    (let [laws-by-id (into {} (map (juxt :id identity)) (:laws plan))
+          unknown (vec (sort-by str (remove (set (keys laws-by-id))
+                                            (keys overrides))))]
+      (when (seq unknown)
+        (usage! :unknown-derived-law-overrides {:laws unknown}))
+      (into {}
+            (map (fn [{:keys [id bindings] :as law}]
+                   [id (if (contains? overrides id)
+                         (checked-derived-override law (get overrides id))
+                         {:shape :writ
+                          :bindings (mapv :name bindings)
+                          :types (mapv :type bindings)})]))
+            (:laws plan)))))
 
 (defn- checked-binding-domain [law provided binding]
   (let [descriptor (get provided binding)]
@@ -227,6 +263,18 @@
                    :bindings
                    (mapv (fn [[binding declared-type]]
                            {:binding binding :declared-type declared-type})
+                         (map vector (:bindings domain) (:types domain)))}
+
+                  :mixed
+                  {:shape :bindings
+                   :source :mixed
+                   :profile derived-domain-profile
+                   :bindings
+                   (mapv (fn [[binding declared-type]]
+                           (if (contains? (:overrides domain) binding)
+                             {:binding binding :source :malli}
+                             {:binding binding :source :writ
+                              :declared-type declared-type}))
                          (map vector (:bindings domain) (:types domain)))}
 
                   (mapv #(select-keys % [:binding :kind])
@@ -376,15 +424,26 @@
           (data-generator types name arguments stack)))))
 
 (defn- writ-law-generators [plan law domain]
-  (let [generators (mapv #(writ-type-generator (:types plan) % #{})
-                         (:types domain))]
-    (when-let [index (first (keep-indexed #(when (nil? %2) %1) generators))]
+  (let [generators
+        (mapv (fn [binding type]
+                (when-not (contains? (:overrides domain) binding)
+                  (writ-type-generator (:types plan) type #{})))
+              (:bindings domain) (:types domain))]
+    (when-let [index
+               (first
+                (keep-indexed
+                 (fn [index generator]
+                   (when (and (nil? generator)
+                              (not (contains? (:overrides domain)
+                                              (nth (:bindings domain) index))))
+                     index))
+                 generators))]
       (usage! :unsupported-writ-domain
               {:law (:id law)
                :binding (nth (:bindings domain) index)
                :declared-type (nth (:types domain) index)
                :profile derived-domain-profile
-               :remedy :supply-explicit-domains}))
+               :remedy :supply-domain-override}))
     generators))
 
 (defn- prepare-derived-domains [plan compiled]
@@ -393,7 +452,7 @@
           (map (fn [[law-id domain]]
                  [law-id
                   (cond-> domain
-                    (= :writ (:shape domain))
+                    (contains? #{:writ :mixed} (:shape domain))
                     (assoc :generators
                            (writ-law-generators plan
                                                 (get laws-by-id law-id)
@@ -427,30 +486,55 @@
 (defn- values->input [{:keys [bindings]} values]
   (zipmap bindings values))
 
+(defn- exact-binding-input? [domain input]
+  (and (map? input) (= (set (:bindings domain)) (set (keys input)))))
+
+(defn- writ-domain-verdict [domain input]
+  (if (exact-binding-input? domain input)
+    {:checked? true
+     :valid? true
+     :source :writ
+     :profile derived-domain-profile
+     :basis :writ-evaluator
+     :bindings (into (sorted-map)
+                     (map (fn [[binding declared-type]]
+                            [binding {:valid? true
+                                      :declared-type declared-type}])
+                          (map vector (:bindings domain) (:types domain))))}
+    {:checked? false :source :writ
+     :profile derived-domain-profile :reason :no-exact-binding-input}))
+
+(defn- mixed-domain-verdict [validate domain input]
+  (if (exact-binding-input? domain input)
+    (let [bindings
+          (into (sorted-map)
+                (map (fn [[binding declared-type]]
+                       (if-let [override (get (:overrides domain) binding)]
+                         [binding {:source :malli
+                                   :valid? (boolean
+                                            (validate (:schema override)
+                                                      (get input binding)))}]
+                         [binding {:source :writ :valid? true
+                                   :declared-type declared-type
+                                   :basis :writ-evaluator}])))
+                (map vector (:bindings domain) (:types domain)))]
+      {:checked? true
+       :valid? (every? :valid? (vals bindings))
+       :source :mixed
+       :profile derived-domain-profile
+       :bindings bindings})
+    {:checked? false :source :mixed
+     :profile derived-domain-profile :reason :no-exact-binding-input}))
+
 (defn- domain-verdict [validate domain input]
   (case (:shape domain)
-    :writ
-    (let [expected (set (:bindings domain))
-          captured? (and (map? input) (= expected (set (keys input))))]
-      (if captured?
-        {:checked? true
-         :valid? true
-         :source :writ
-         :profile derived-domain-profile
-         :basis :writ-evaluator
-         :bindings (into (sorted-map)
-                         (map (fn [[binding declared-type]]
-                                [binding {:valid? true
-                                          :declared-type declared-type}])
-                              (map vector (:bindings domain) (:types domain))))}
-        {:checked? false
-         :source :writ
-         :profile derived-domain-profile
-         :reason :no-exact-binding-input}))
+    :writ (writ-domain-verdict domain input)
 
     :binding-map
     {:valid? (boolean (validate (:schema domain) input))
      :shape :binding-map}
+
+    :mixed (mixed-domain-verdict validate domain input)
 
     (let [bindings
           (into (sorted-map)
@@ -513,6 +597,15 @@
     :writ
     {:generators (:generators domain) :values vec}
 
+    :mixed
+    {:generators
+     (mapv (fn [binding derived]
+             (if-let [override (get (:overrides domain) binding)]
+               (generator (:schema override))
+               derived))
+           (:bindings domain) (:generators domain))
+     :values vec}
+
     :binding-map
     {:generators
      [(gen/fmap #(checked-binding-values (:id plan-law) (:bindings domain) %)
@@ -572,7 +665,8 @@
              input (values->input domain values)]
          (assoc {:input input
                  :writ-verdict ((:evaluate! plan-law) values)}
-                (if (= :writ (:shape domain)) :domain :schema)
+                (if (contains? #{:writ :mixed} (:shape domain))
+                  :domain :schema)
                 (domain-verdict validate domain input)))))))
 
 (defn- test-check-laws [plan compiled opts]
@@ -597,13 +691,27 @@
 
 (defn- hegel-input-generators [compiled {:keys [generator fmap tuple*]}]
   (into {}
-        (map (fn [[law domain]]
-               [law
-                (if (= :binding-map (:shape domain))
-                  (fmap #(checked-binding-values law (:bindings domain) %)
-                        (generator (:schema domain)))
-                  (tuple* (mapv #(generator (:schema %))
-                                (:domains domain))))]))
+        (keep (fn [[law domain]]
+                (case (:shape domain)
+                  :binding-map
+                  [law (fmap #(checked-binding-values law (:bindings domain) %)
+                              (generator (:schema domain)))]
+
+                  :bindings
+                  [law (tuple* (mapv #(generator (:schema %))
+                                     (:domains domain)))]
+
+                  nil)))
+        compiled))
+
+(defn- hegel-binding-generators [compiled generator]
+  (into {}
+        (keep (fn [[law domain]]
+                (when (= :mixed (:shape domain))
+                  [law (into {}
+                             (map (fn [[binding override]]
+                                    [binding (generator (:schema override))]))
+                             (:overrides domain))])))
         compiled))
 
 (defn- hegel-failure [run domain validate]
@@ -616,9 +724,11 @@
       (assoc {:input input
               :reproduced? (:reproduced? failure)
               :origin (:hegel/origin data)}
-             (if (= :writ (:shape domain)) :domain :schema)
+             (if (contains? #{:writ :mixed} (:shape domain))
+               :domain :schema)
              (domain-verdict validate domain
-                             (if (or (not= :writ (:shape domain))
+                             (if (or (not (contains? #{:writ :mixed}
+                                                    (:shape domain)))
                                      writ-law-failure?)
                                input
                                nil))))))
@@ -631,7 +741,12 @@
           {:validate nil}
           (hegel-malli-capabilities binding-map?))
         input-generators (when-not derived?
-                           (hegel-input-generators compiled capabilities))
+                           (not-empty
+                            (hegel-input-generators compiled capabilities)))
+        binding-generators (when-not derived?
+                             (not-empty
+                              (hegel-binding-generators
+                               compiled (:generator capabilities))))
         backend-report
         (hegel/check-laws
          spec-ns
@@ -639,6 +754,7 @@
                   :run-options (merge (:run-options opts)
                                       (:backend-options opts))}
            input-generators (assoc :input-generators input-generators)
+           binding-generators (assoc :binding-generators binding-generators)
            (contains? opts :target) (assoc :target (:target opts))
            (contains? opts :target-mode)
            (assoc :target-mode (:target-mode opts))
@@ -679,6 +795,15 @@
   declared binder types:
 
     {:domains {:from :writ}}
+
+  Malli may override only the bindings Writ cannot or should not derive:
+
+    {:domains {:from :writ
+               :overrides {'roundtrips
+                           {'user {:malli User}}}}}
+
+  A law-level `{:malli BindingMap}` override replaces that complete law domain
+  for correlated inputs while other selected laws remain derived.
 
   Both backends then compile the same Writ type forms independently. This
   profile covers common scalar, literal, collection, record, and directly
