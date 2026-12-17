@@ -1,10 +1,10 @@
 (ns writ.generated
-  "Run Writ laws from caller-owned value domains.
+  "Run Writ laws from derived or caller-owned value domains.
 
-  Writ remains authoritative for the law and its binding types. A domain
-  descriptor selects how each quantified binding is generated; the backend
-  owns generation and shrinking. Malli support is optional and resolved only
-  when requested."
+  Writ remains authoritative for the law and its binding types. Domains may
+  use Writ's portable structural profile or explicitly select how quantified
+  bindings are generated; the backend owns generation and shrinking. Malli
+  support is optional and resolved only when requested."
   (:require [clojure.test.check :as tc]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
@@ -22,6 +22,8 @@
 (def ^:private coverage-count-keys
   [:min-hypothesis-true :min-hypothesis-false :min-conclusion-checks])
 (def ^:private run-option-keys #{:test-cases :seed})
+(def ^:private derived-domain-keys #{:from})
+(def ^:private derived-domain-profile :portable-structural-v1)
 
 (defn- usage! [reason data]
   (throw (ex-info "cannot run generated Writ laws"
@@ -150,7 +152,49 @@
                                                  :max-discard-ratio])))})))
     coverage))
 
-(defn- checked-domains [plan domains]
+(defn- derived-domains [plan domains]
+  (when-let [unknown (seq (remove derived-domain-keys (keys domains)))]
+    (usage! :unknown-derived-domain-options
+            {:options (vec (sort-by pr-str unknown))}))
+  (when-not (= :writ (:from domains))
+    (usage! :invalid-derived-domain-source
+            {:source (:from domains) :supported [:writ]}))
+  (into {}
+        (map (fn [{:keys [id bindings]}]
+               [id {:shape :writ
+                    :bindings (mapv :name bindings)
+                    :types (mapv :type bindings)}]))
+        (:laws plan)))
+
+(defn- checked-binding-domain [law provided binding]
+  (let [descriptor (get provided binding)]
+    (when-not (and (map? descriptor)
+                   (= #{:malli} (set (keys descriptor))))
+      (usage! :invalid-domain
+              {:law law :binding binding :domain descriptor
+               :supported [:malli]}))
+    {:binding binding :kind :malli :schema (:malli descriptor)}))
+
+(defn- checked-explicit-law-domain [{:keys [id bindings]} domains]
+  (let [provided (get domains id)
+        expected (mapv :name bindings)
+        expected-set (set expected)]
+    (when-not (map? provided)
+      (usage! :invalid-law-domains {:law id :domains provided}))
+    (if (= #{:malli} (set (keys provided)))
+      {:shape :binding-map :bindings expected
+       :kind :malli :schema (:malli provided)}
+      (let [actual-set (set (keys provided))]
+        (when-not (= expected-set actual-set)
+          (usage! :domain-binding-mismatch
+                  {:law id
+                   :missing (vec (sort-by str (remove actual-set expected-set)))
+                   :unknown (vec (sort-by str (remove expected-set actual-set)))}))
+        {:shape :bindings
+         :bindings expected
+         :domains (mapv #(checked-binding-domain id provided %) expected)}))))
+
+(defn- explicit-domains [plan domains]
   (let [law-ids (mapv :id (:laws plan))
         expected-laws (set law-ids)
         actual-laws (set (keys domains))]
@@ -159,55 +203,202 @@
               {:missing (vec (sort-by str (remove actual-laws expected-laws)))
                :unknown (vec (sort-by str (remove expected-laws actual-laws)))}))
     (into {}
-          (map
-           (fn [{:keys [id bindings]}]
-             (let [provided (get domains id)
-                   expected (mapv :name bindings)
-                   expected-set (set expected)]
-               (when-not (map? provided)
-                 (usage! :invalid-law-domains {:law id :domains provided}))
-               [id
-                (if (= #{:malli} (set (keys provided)))
-                  {:shape :binding-map
-                   :bindings expected
-                   :kind :malli
-                   :schema (:malli provided)}
-                  (do
-                    (let [actual-set (set (keys provided))]
-                      (when-not (= expected-set actual-set)
-                        (usage! :domain-binding-mismatch
-                                {:law id
-                                 :missing (vec (sort-by str
-                                                        (remove actual-set expected-set)))
-                                 :unknown (vec (sort-by str
-                                                        (remove expected-set actual-set)))})))
-                    {:shape :bindings
-                     :bindings expected
-                     :domains
-                     (mapv
-                      (fn [binding]
-                        (let [descriptor (get provided binding)]
-                          (when-not (and (map? descriptor)
-                                         (= #{:malli} (set (keys descriptor))))
-                            (usage! :invalid-domain
-                                    {:law id :binding binding
-                                     :domain descriptor
-                                     :supported [:malli]}))
-                          {:binding binding
-                           :kind :malli
-                           :schema (:malli descriptor)}))
-                      expected)}))])))
+          (map (fn [{:keys [id] :as law}]
+                 [id (checked-explicit-law-domain law domains)]))
           (:laws plan))))
+
+(defn- checked-domains [plan domains]
+  (if (contains? domains :from)
+    (derived-domains plan domains)
+    (explicit-domains plan domains)))
 
 (defn- domain-provenance [compiled]
   (into (sorted-map)
         (map (fn [[law domain]]
                [law
-                (if (= :binding-map (:shape domain))
+                (case (:shape domain)
+                  :binding-map
                   (select-keys domain [:shape :kind :bindings])
+
+                  :writ
+                  {:shape :bindings
+                   :source :writ
+                   :profile derived-domain-profile
+                   :bindings
+                   (mapv (fn [[binding declared-type]]
+                           {:binding binding :declared-type declared-type})
+                         (map vector (:bindings domain) (:types domain)))}
+
                   (mapv #(select-keys % [:binding :kind])
                         (:domains domain)))]))
         compiled))
+
+(defn- writ-simple-symbol? [value]
+  (and (symbol? value) (nil? (namespace value))))
+
+(defn- applied-type [type]
+  (if (and (seq? type) (seq type))
+    [(first type) (vec (rest type))]
+    [type []]))
+
+(defn- substitute-type [type substitution]
+  (cond
+    (symbol? type) (get substitution type type)
+    (seq? type) (apply list (map #(substitute-type % substitution) type))
+    :else type))
+
+(defn- instantiated-type [type arguments]
+  (if (seq arguments) (apply list type arguments) type))
+
+(defn- portable-string []
+  (gen/fmap #(apply str %) (gen/vector gen/char-alphanumeric)))
+
+(defn- portable-keyword []
+  (gen/fmap (comp keyword #(apply str %))
+            (gen/not-empty (gen/vector gen/char-alphanumeric 0 20))))
+
+(defn- simple-writ-generator [type]
+  (case type
+    Int (gen/sized #(gen/choose (- %) %))
+    Nat (gen/sized #(gen/choose 0 %))
+    Bool gen/boolean
+    String (portable-string)
+    Char gen/char
+    Keyword (portable-keyword)
+    Unit (gen/return nil)
+    nil))
+
+(declare writ-type-generator)
+
+(defn- tuple-generator [generators]
+  (apply gen/tuple generators))
+
+(defn- fixed-map-generator [types shape stack]
+  (let [entries (vec (sort-by (comp pr-str key) shape))
+        generators (mapv #(writ-type-generator types (val %) stack) entries)]
+    (when (every? some? generators)
+      (gen/fmap (fn [values]
+                  (into {} (map (fn [[entry value]] [(key entry) value])
+                                (map vector entries values))))
+                (tuple-generator generators)))))
+
+(defn- collection-generator [types type stack]
+  (let [[kind & arguments] type
+        compile #(writ-type-generator types % stack)]
+    (case kind
+      Opt (when-let [generator (compile (first arguments))]
+            (gen/frequency [[1 (gen/return nil)] [3 generator]]))
+      Tuple (let [generators (mapv compile arguments)]
+              (when (every? some? generators)
+                (tuple-generator generators)))
+      Or (let [generators (mapv compile arguments)]
+           (when (and (seq generators) (every? some? generators))
+             (gen/one-of generators)))
+      Vec (some-> (compile (first arguments)) gen/vector)
+      List (some-> (compile (first arguments)) gen/list)
+      Set (some-> (compile (first arguments)) gen/set)
+      Map (let [[key-type value-type] arguments
+                key-generator (compile key-type)
+                value-generator (compile value-type)]
+            (when (and key-generator value-generator)
+              (gen/map key-generator value-generator)))
+      nil)))
+
+(defn- constructor-generator
+  [types declared-type arguments stack substitution self-generator
+   {:keys [tag fields]}]
+  (let [self-type (instantiated-type declared-type arguments)
+        fields (mapv #(substitute-type % substitution) fields)
+        generators
+        (mapv (fn [field]
+                (if (= self-type field)
+                  self-generator
+                  (writ-type-generator types field (conj stack declared-type))))
+              fields)]
+    (when (every? some? generators)
+      (if (seq generators)
+        (gen/fmap #(into [tag] %) (tuple-generator generators))
+        (gen/return [tag])))))
+
+(defn- one-of-generators [generators]
+  (when (and (seq generators) (every? some? generators))
+    (if (= 1 (count generators))
+      (first generators)
+      (gen/one-of generators))))
+
+(defn- constructor-generators
+  [types declared-type arguments stack substitution self-generator constructors]
+  (mapv #(constructor-generator types declared-type arguments stack
+                                substitution self-generator %)
+        constructors))
+
+(defn- recursive-data-generator
+  [types declared-type arguments stack substitution leaf branches]
+  (let [branch (fn [child]
+                 (one-of-generators
+                  (constructor-generators types declared-type arguments stack
+                                          substitution child branches)))]
+    ;; Probe once so unsupported nested or mutually recursive fields fail
+    ;; deterministically before generation starts.
+    (when (branch (gen/return ::recursive-reference))
+      (gen/recursive-gen branch leaf))))
+
+(defn- data-generator [types declared-type arguments stack]
+  (when-let [{:keys [parameters constructors]} (get types declared-type)]
+    (when (and (= (count parameters) (count arguments))
+               (not (contains? stack declared-type)))
+      (let [substitution (zipmap parameters arguments)
+            self-type (instantiated-type declared-type arguments)
+            recursive? (fn [{:keys [fields]}]
+                         (some #(= self-type
+                                   (substitute-type % substitution))
+                               fields))
+            leaves (vec (remove recursive? constructors))
+            branches (vec (filter recursive? constructors))
+            leaf (one-of-generators
+                  (constructor-generators types declared-type arguments stack
+                                          substitution nil leaves))]
+        (when leaf
+          (if (seq branches)
+            (recursive-data-generator types declared-type arguments stack
+                                      substitution leaf branches)
+            leaf))))))
+
+(defn- writ-type-generator [types type stack]
+  (or (simple-writ-generator type)
+      (when (or (keyword? type) (number? type) (string? type)
+                (boolean? type) (char? type) (nil? type))
+        (gen/return type))
+      (when (map? type) (fixed-map-generator types type stack))
+      (when (seq? type) (collection-generator types type stack))
+      (let [[name arguments] (applied-type type)]
+        (when (writ-simple-symbol? name)
+          (data-generator types name arguments stack)))))
+
+(defn- writ-law-generators [plan law domain]
+  (let [generators (mapv #(writ-type-generator (:types plan) % #{})
+                         (:types domain))]
+    (when-let [index (first (keep-indexed #(when (nil? %2) %1) generators))]
+      (usage! :unsupported-writ-domain
+              {:law (:id law)
+               :binding (nth (:bindings domain) index)
+               :declared-type (nth (:types domain) index)
+               :profile derived-domain-profile
+               :remedy :supply-explicit-domains}))
+    generators))
+
+(defn- prepare-derived-domains [plan compiled]
+  (let [laws-by-id (into {} (map (juxt :id identity)) (:laws plan))]
+    (into {}
+          (map (fn [[law-id domain]]
+                 [law-id
+                  (cond-> domain
+                    (= :writ (:shape domain))
+                    (assoc :generators
+                           (writ-law-generators plan
+                                                (get laws-by-id law-id)
+                                                domain)))]))
+          compiled)))
 
 (defn- test-check-malli-capabilities []
   {:generator (resolve-symbol 'malli.generator/generator :malli)
@@ -236,10 +427,31 @@
 (defn- values->input [{:keys [bindings]} values]
   (zipmap bindings values))
 
-(defn- schema-verdict [validate domain input]
-  (if (= :binding-map (:shape domain))
+(defn- domain-verdict [validate domain input]
+  (case (:shape domain)
+    :writ
+    (let [expected (set (:bindings domain))
+          captured? (and (map? input) (= expected (set (keys input))))]
+      (if captured?
+        {:checked? true
+         :valid? true
+         :source :writ
+         :profile derived-domain-profile
+         :basis :writ-evaluator
+         :bindings (into (sorted-map)
+                         (map (fn [[binding declared-type]]
+                                [binding {:valid? true
+                                          :declared-type declared-type}])
+                              (map vector (:bindings domain) (:types domain))))}
+        {:checked? false
+         :source :writ
+         :profile derived-domain-profile
+         :reason :no-exact-binding-input}))
+
+    :binding-map
     {:valid? (boolean (validate (:schema domain) input))
      :shape :binding-map}
+
     (let [bindings
           (into (sorted-map)
                 (map (fn [{:keys [binding schema]}]
@@ -296,12 +508,17 @@
      :checks checks
      :passed? (and confirmed? (every? :passed? checks))}))
 
-(defn- test-check-input [law domain generator]
-  (if (= :binding-map (:shape domain))
+(defn- test-check-input [plan-law domain generator]
+  (case (:shape domain)
+    :writ
+    {:generators (:generators domain) :values vec}
+
+    :binding-map
     {:generators
-     [(gen/fmap #(checked-binding-values law (:bindings domain) %)
+     [(gen/fmap #(checked-binding-values (:id plan-law) (:bindings domain) %)
                 (generator (:schema domain)))]
      :values first}
+
     {:generators (mapv #(generator (:schema %)) (:domains domain))
      :values vec}))
 
@@ -324,7 +541,7 @@
                        capabilities requirements]
   (let [{:keys [generator validate]} capabilities
         {:keys [generators] :as generated-input}
-        (test-check-input (:id plan-law) domain generator)
+        (test-check-input plan-law domain generator)
         generated->values (:values generated-input)
         property (prop/for-all* generators
                    (fn [& generated]
@@ -353,12 +570,16 @@
                      (or (get-in result [:shrunk :smallest])
                          (:fail result)))
              input (values->input domain values)]
-         {:input input
-          :schema (schema-verdict validate domain input)
-          :writ-verdict ((:evaluate! plan-law) values)})))))
+         (assoc {:input input
+                 :writ-verdict ((:evaluate! plan-law) values)}
+                (if (= :writ (:shape domain)) :domain :schema)
+                (domain-verdict validate domain input)))))))
 
 (defn- test-check-laws [plan compiled opts]
-  (let [capabilities (test-check-malli-capabilities)
+  (let [derived? (every? #(= :writ (:shape %)) (vals compiled))
+        capabilities (if derived?
+                       {:generator nil :validate nil}
+                       (test-check-malli-capabilities))
         runs (mapv (fn [plan-law]
                      (test-check-law plan-law
                                      (get compiled (:id plan-law))
@@ -389,25 +610,35 @@
   (let [result (:result run)
         failure (or (first (:failures result)) (first (:final result)))
         data (some-> failure :exception ex-data)
-        input (:input data)]
+        input (:input data)
+        writ-law-failure? (= (:law run) (:writ/law data))]
     (when failure
-      {:input input
-       :schema (schema-verdict validate domain input)
-       :reproduced? (:reproduced? failure)
-       :origin (:hegel/origin data)})))
+      (assoc {:input input
+              :reproduced? (:reproduced? failure)
+              :origin (:hegel/origin data)}
+             (if (= :writ (:shape domain)) :domain :schema)
+             (domain-verdict validate domain
+                             (if (or (not= :writ (:shape domain))
+                                     writ-law-failure?)
+                               input
+                               nil))))))
 
 (defn- hegel-laws [spec-ns compiled opts]
-  (let [binding-map? (some #(= :binding-map (:shape %)) (vals compiled))
+  (let [derived? (every? #(= :writ (:shape %)) (vals compiled))
+        binding-map? (some #(= :binding-map (:shape %)) (vals compiled))
         {:keys [validate] :as capabilities}
-        (hegel-malli-capabilities binding-map?)
-        input-generators (hegel-input-generators compiled capabilities)
+        (if derived?
+          {:validate nil}
+          (hegel-malli-capabilities binding-map?))
+        input-generators (when-not derived?
+                           (hegel-input-generators compiled capabilities))
         backend-report
         (hegel/check-laws
          spec-ns
          (cond-> {:laws (:laws opts)
-                  :input-generators input-generators
                   :run-options (merge (:run-options opts)
                                       (:backend-options opts))}
+           input-generators (assoc :input-generators input-generators)
            (contains? opts :target) (assoc :target (:target opts))
            (contains? opts :target-mode)
            (assoc :target-mode (:target-mode opts))
@@ -431,7 +662,7 @@
      :backend-report backend-report}))
 
 (defn check-laws
-  "Check selected Writ laws using caller-owned Malli domains.
+  "Check selected Writ laws using Writ-derived or caller-owned Malli domains.
 
   `:backend` is `:test-check` or `:hegel`. `:domains` maps every selected law
   either to every quantified binding:
@@ -443,6 +674,16 @@
     {'ordered {:malli [:map
                        ['lower :int]
                        ['upper :int]]}}
+
+  Portable Writ structural domains can instead be derived from each law's
+  declared binder types:
+
+    {:domains {:from :writ}}
+
+  Both backends then compile the same Writ type forms independently. This
+  profile covers common scalar, literal, collection, record, and directly
+  recursive data shapes. Refinements and unsupported recursive forms require
+  explicit domains rather than a silent approximation.
 
   A whole-binding schema is useful when one portable domain should govern the
   complete input. It does not make arbitrary relational Malli predicates
@@ -467,7 +708,8 @@
         plan (spec/law-execution-plan
               spec-ns (select-keys opts [:target :laws :target-mode]))
         _ (checked-law-coverage plan (:law-coverage opts))
-        compiled (checked-domains plan (:domains opts))
+        compiled (prepare-derived-domains
+                  plan (checked-domains plan (:domains opts)))
         result (case (:backend opts)
                  :test-check (test-check-laws plan compiled opts)
                  :hegel (hegel-laws spec-ns compiled opts))]

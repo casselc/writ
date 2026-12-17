@@ -3,8 +3,10 @@
             [clojure.test.check.generators :as gen]
             [writ.generated :as generated]
             [writ.hegel :as hegel]
+            [writ.spec :as spec]
             [writ.spec-demo.backend-law-drift]
             [writ.spec-demo.backend-law-spec]
+            [writ.spec-demo.kernel-laws]
             [writ.spec-demo.kernel-laws-spec]
             [writ.spec-demo.runtime-target-spec]))
 
@@ -64,6 +66,28 @@
                               {:binding 'b :kind :malli}]}
               (get-in report [:provenance :domains])))
        (is (not (contains? report :domains))))))
+
+(deftest test-check-derives-portable-domains-from-writ-types
+  (let [resolved? (atom false)]
+    (with-resolver
+      (fn [& _] (reset! resolved? true))
+      #(let [report (generated/check-laws
+                     'writ.spec-demo.kernel-laws-spec
+                     {:backend :test-check
+                      :laws ['add-commutes]
+                      :domains {:from :writ}
+                      :target-mode :runtime
+                      :run-options {:test-cases 25 :seed 17}})]
+         (is (:ok report))
+         (is (= 25 (get-in report [:runs 0 :cases])))
+         (is (= {'add-commutes
+                 {:shape :bindings
+                  :source :writ
+                  :profile :portable-structural-v1
+                  :bindings [{:binding 'a :declared-type 'Int}
+                             {:binding 'b :declared-type 'Int}]}}
+                (get-in report [:provenance :domains])))
+         (is (false? @resolved?))))))
 
 (deftest test-check-runs-a-writ-law-from-one-binding-map-domain
   (with-resolver
@@ -159,6 +183,156 @@
            (is (= :runtime (get-in report [:provenance :target-mode])))
            (is (false? (get-in report
                                [:provenance :target-source-checked?]))))))))
+
+(deftest hegel-derives-the-same-writ-domains-natively
+  (let [seen (atom nil)
+        resolved? (atom false)
+        backend-report
+        {:ok true :status :passed
+         :runs [{:law 'add-commutes :ok true :status :passed
+                 :result {:seed "17"}}]}]
+    (with-resolver
+      (fn [& _] (reset! resolved? true))
+      #(with-redefs [hegel/check-laws
+                     (fn [spec opts]
+                       (reset! seen [spec opts])
+                       backend-report)]
+         (let [report (generated/check-laws
+                       'writ.spec-demo.kernel-laws-spec
+                       {:backend :hegel
+                        :laws ['add-commutes]
+                        :domains {:from :writ}
+                        :target-mode :runtime
+                        :run-options {:test-cases 25 :seed 17}})]
+           (is (:ok report))
+           (is (= 'writ.spec-demo.kernel-laws-spec (first @seen)))
+           (is (not (contains? (second @seen) :input-generators)))
+           (is (= {:test-cases 25 :seed 17}
+                  (get-in @seen [1 :run-options])))
+           (is (false? @resolved?)))))))
+
+(deftest derived-domains-cover-parameterized-recursive-data
+  (let [constructor-counts (atom {})
+        tree? (fn tree? [value]
+                (and (vector? value)
+                     (case (first value)
+                       :Leaf (= 1 (count value))
+                       :Node (and (= 3 (count value))
+                                  (integer? (second value))
+                                  (tree? (nth value 2)))
+                       false)))
+        plan {:writ/law-execution-plan 2
+              :spec 'example.tree-spec
+              :target 'example.tree
+              :types {'Tree {:kind :data
+                             :parameters ['a]
+                             :constructors
+                             [{:tag :Leaf :fields []}
+                              {:tag :Node :fields ['a '(Tree a)]}]}}
+              :laws [{:id 'trees-conform
+                      :bindings [{:name 'tree :type '(Tree Int)}]
+                      :logic {:kind :unconditional}
+                      :evaluate! (fn [[tree]]
+                                   (swap! constructor-counts update
+                                          (first tree) (fnil inc 0))
+                                   {:result (if (tree? tree) :pass :fail)
+                                    :path :unconditional})}]}
+        resolved? (atom false)]
+    (with-resolver
+      (fn [& _] (reset! resolved? true))
+      #(with-redefs [spec/law-execution-plan (fn [& _] plan)]
+         (let [report (generated/check-laws
+                       'example.tree-spec
+                       {:backend :test-check
+                        :laws ['trees-conform]
+                        :domains {:from :writ}
+                        :run-options {:test-cases 50 :seed 17}})]
+           (is (:ok report))
+           (is (= 50 (get-in report [:runs 0 :cases])))
+           (is (pos? (get @constructor-counts :Node 0)))
+           (is (false? @resolved?)))))))
+
+(deftest portable-structural-profile-generates-conforming-shapes
+  (doseq [[shape conforms?]
+          [['Nat nat-int?]
+           ['Bool boolean?]
+           ['String string?]
+           ['Char char?]
+           ['Keyword keyword?]
+           ['Unit nil?]
+           [42 #(= 42 %)]
+           ['(Opt Int) #(or (nil? %) (integer? %))]
+           ['(Or Bool Int) #(or (boolean? %) (integer? %))]
+           ['(Tuple Int Bool)
+            #(and (vector? %) (= 2 (count %))
+                  (integer? (first %)) (boolean? (second %)))]
+           ['(Vec Int) #(and (vector? %) (every? integer? %))]
+           ['(List Int) #(and (list? %) (every? integer? %))]
+           ['(Set Int) #(and (set? %) (every? integer? %))]
+           ['(Map Keyword Int)
+            #(and (map? %) (every? keyword? (keys %))
+                  (every? integer? (vals %)))]
+           [{:name 'String :n 'Nat}
+            #(and (= #{:name :n} (set (keys %)))
+                  (string? (:name %)) (nat-int? (:n %)))]]]
+    (let [generator (#'writ.generated/writ-type-generator {} shape #{})]
+      (is (some? generator) (str "generator for " (pr-str shape)))
+      (is (every? conforms? (gen/sample generator 40))
+          (str "conforming values for " (pr-str shape))))))
+
+(deftest unsupported-writ-domains-fail-before-optional-integrations-load
+  (let [plan {:writ/law-execution-plan 2
+              :spec 'example.secret-spec
+              :target 'example.secret
+              :types {}
+              :laws [{:id 'secret-law
+                      :bindings [{:name 'secret :type 'Secret}]
+                      :logic {:kind :unconditional}
+                      :evaluate! (constantly {:result :pass
+                                              :path :unconditional})}]}
+        resolved? (atom false)
+        hegel-called? (atom false)]
+    (doseq [backend [:test-check :hegel]]
+      (reset! resolved? false)
+      (reset! hegel-called? false)
+      (let [error
+            (with-resolver
+              (fn [& _] (reset! resolved? true))
+              #(with-redefs [spec/law-execution-plan (fn [& _] plan)
+                             hegel/check-laws
+                             (fn [& _] (reset! hegel-called? true))]
+                 (error-of
+                  (fn []
+                    (generated/check-laws
+                     'example.secret-spec
+                     {:backend backend
+                      :laws ['secret-law]
+                      :domains {:from :writ}})))))]
+        (is (= :unsupported-writ-domain (:reason (ex-data error))))
+        (is (= 'Secret (:declared-type (ex-data error))))
+        (is (= :supply-explicit-domains (:remedy (ex-data error))))
+        (is (false? @resolved?))
+        (is (false? @hegel-called?))))))
+
+(deftest derived-failures-report-writ-domain-conformance
+  (let [run (get-in
+             (generated/check-laws
+              'writ.spec-demo.backend-law-spec
+              {:backend :test-check
+               :target 'writ.spec-demo.backend-law-drift
+               :target-mode :runtime
+               :laws ['clamp-stays-in-range]
+               :domains {:from :writ}
+               :run-options {:test-cases 100 :seed 17}})
+             [:runs 0])]
+    (is (false? (:ok run)))
+    (is (true? (get-in run [:failure :domain :checked?])))
+    (is (true? (get-in run [:failure :domain :valid?])))
+    (is (= :writ-evaluator (get-in run [:failure :domain :basis])))
+    (is (= :portable-structural-v1
+           (get-in run [:failure :domain :profile])))
+    (is (= :fail (get-in run [:failure :writ-verdict :result])))
+    (is (not (contains? (:failure run) :schema)))))
 
 (deftest hegel-maps-one-binding-map-domain-to-law-order
   (let [seen (atom nil)
