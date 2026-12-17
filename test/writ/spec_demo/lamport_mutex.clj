@@ -9,21 +9,22 @@
 
 (def n 2)
 
-(def procs (set (range 1 (inc n))))
+(def procs (into (sorted-set) (range 1 (inc n))))
 
-(defn- per [f] (into {} (for [p procs] [p (f p)])))
+(defn- per [f] (into (sorted-map) (for [p procs] [p (f p)])))
 
 (defn- init
   "quint's `Init`."
   [_]
-  [:ready {:clock (per (constantly 0))
+  [:ready (sorted-map
+           :clock (per (constantly 0))
            :req (per (fn [_] (per (constantly 0))))
-           :ack (per (constantly #{}))
+           :ack (per (constantly (sorted-set)))
            :network (per (fn [_] (per (constantly []))))
-           :crit #{}}])
+           :crit (sorted-set))])
 
-(def ^:private ack-message {:mtype :ack :clock 0})
-(def ^:private rel-message {:mtype :rel :clock 0})
+(def ^:private ack-message (sorted-map :mtype :ack :clock 0))
+(def ^:private rel-message (sorted-map :mtype :rel :clock 0))
 
 (defn- broadcast [network s m]
   (per (fn [r] (if (= r s) (get-in network [s r]) (conj (get-in network [s r]) m)))))
@@ -38,8 +39,11 @@
 (defn request [s p]
   (-> s
       (assoc-in [:req p p] (get-in s [:clock p]))
-      (assoc-in [:network p] (broadcast (:network s) p {:mtype :req :clock (get-in s [:clock p])}))
-      (assoc-in [:ack p] #{p})))
+      (assoc-in [:network p]
+                (broadcast (:network s) p
+                           (sorted-map :mtype :req
+                                       :clock (get-in s [:clock p]))))
+      (assoc-in [:ack p] (sorted-set p))))
 
 (defn can-receive-request? [s p q]
   (and (seq (get-in s [:network p q]))
@@ -65,7 +69,7 @@
       (update :crit disj p)
       (assoc-in [:network p] (broadcast (:network s) p rel-message))
       (assoc-in [:req p p] 0)
-      (assoc-in [:ack p] #{})))
+      (assoc-in [:ack p] (sorted-set))))
 
 (defn can-receive-release? [s p q] (= :rel (:mtype (first (get-in s [:network p q])))))
 (defn receive-release [s p q]
