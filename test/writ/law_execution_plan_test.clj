@@ -25,6 +25,12 @@
               {:generate {:kind :range :min ##NaN :max 1.0}})
            '(writ.spec/refine Bad [x Double] true
               {:generate {:kind :range :min 2.0 :max 1.0}})
+           '(writ.spec/refine Bad [x {:op Keyword}] (= :ok (:op x))
+              {:generate {:kind :base}})
+           '(writ.spec/refine Bad [x (Index :id Member)] true
+              {:generate {:kind :base}})
+           '(writ.spec/refine Bad [x {:op Keyword}] true
+              {:generate {:kind :base :extra true}})
            '(writ.spec/refine Bad [x Double] true
               {:build settle
                :generate {:kind :range :min 0.0 :max 1.0}})]]
@@ -107,7 +113,9 @@
                 {:laws ['priorities-round-trip]})
         nested (spec/law-execution-plan
                 'writ.spec-demo.refinement-domain-spec
-                {:laws ['nested-priorities-retain-their-shape]})
+                {:laws ['nested-priorities-retain-their-shape
+                        'proposal-lists-round-trip
+                        'range-refinements-still-nest-in-data]})
         outside (error-of
                  #((get-in direct [:laws 0 :evaluate!]) [1001.0]))
         descriptor {:kind :refinement
@@ -117,10 +125,14 @@
     (is (= {'Prio descriptor} (:types direct)))
     (is (= 3 (:writ/law-execution-plan nested)))
     (is (= descriptor (get-in nested [:types 'Prio])))
+    (is (= {:kind :refinement
+            :base {:op 'Keyword :priority 'Prio}
+            :generate {:kind :base}}
+           (get-in nested [:types 'Proposal])))
     (is (= {:kind :data
             :parameters []
-            :constructors [{:tag :Proposal :fields ['Prio]}]}
-           (get-in nested [:types 'Proposal])))
+            :constructors [{:tag :PriorityBox :fields ['Prio]}]}
+           (get-in nested [:types 'PriorityBox])))
     (is (= :binding-outside-type (:reason (ex-data outside))))
     (is (= 'Prio (:declared-type (ex-data outside))))
     (is (= (:types nested) (read-string (pr-str (:types nested)))))))

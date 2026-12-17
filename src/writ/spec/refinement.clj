@@ -13,7 +13,7 @@
            (pr-str build)))
   build)
 
-(defn- checked-generator [nm base generate]
+(defn- checked-range [nm base generate]
   (let [{:keys [kind min max]} generate]
     (when-not (and (map? generate)
                    (= #{:kind :min :max} (set (keys generate)))
@@ -30,9 +30,24 @@
              (pr-str generate)))
     {:kind :range :min (double min) :max (double max)}))
 
+(defn- checked-base [nm pred generate]
+  (when-not (= {:kind :base} generate)
+    (fail! "`refine " nm "` :generate :base is exactly {:kind :base}, had: "
+           (pr-str generate)))
+  (when-not (true? pred)
+    (fail! "`refine " nm "` :generate :base requires the literal predicate true"))
+  generate)
+
+(defn- checked-generator [nm base pred generate]
+  (case (:kind generate)
+    :base (checked-base nm pred generate)
+    :range (checked-range nm base generate)
+    (fail! "`refine " nm "` :generate kind must be :base or :range, had: "
+           (pr-str generate))))
+
 (defn checked-options
   "Validate and normalize the optional `refine` sampling declaration."
-  [nm base opts]
+  [nm base pred opts]
   (when (some? opts)
     (when-not (map? opts)
       (fail! "`refine " nm "` options must be a map, had: " (pr-str opts)))
@@ -42,5 +57,5 @@
       (fail! "`refine " nm "` takes exactly one of :build or :generate, had: "
              (pr-str opts)))
     (if (contains? opts :generate)
-      {:generate (checked-generator nm base (:generate opts))}
+      {:generate (checked-generator nm base pred (:generate opts))}
       {:build (checked-build nm (:build opts))})))
