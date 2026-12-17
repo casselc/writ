@@ -32,7 +32,8 @@
     sym                    a variable
 
   `evaluate` gives a term its meaning by running it: the rewrite rules are
-  checked against it, so each one agrees with the runtime.")
+  checked against it, so each one agrees with the runtime."
+  (:refer-clojure :exclude [var?]))
 
 (def tnil [:nil])
 (def enil [:enil])

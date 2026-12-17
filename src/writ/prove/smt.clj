@@ -12,6 +12,7 @@
   The formula is built the same way every time from the same goal and
   facts, and the solver's certificate is checked by writ.solve/verify, so
   the proof checker replays this step without searching."
+  (:refer-clojure :exclude [ints])
   (:require [writ.prove.term :as t :refer [head]]
             [writ.prove.rewrite :as rw]
             [writ.solve :as solve]))
