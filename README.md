@@ -4456,7 +4456,12 @@ Several things guard the prover itself:
   has, and a lemma is cited only if it was proved. A proof it rejects is
   not reported. What must be trusted is the rewrite rules, the induction
   schemes and the checker, not the search.
-- Each rewrite rule is checked against the runtime by test.check.
+- Each rewrite rule is checked against the runtime by the selected property
+  backend. It defaults to test.check. To qualify the same rewrite source with
+  optional jolt-hegel, make jolt-hegel available and start a fresh process
+  with `WRIT_PROPERTY_BACKEND=hegel`. Selection is process-scoped because the
+  rewrite generators are constructed when their namespaces load; reports name
+  the selected backend.
 - Random closed terms are normalised and run, to check that the
   normaliser agrees with jolt.
 - A proof must unfold one of the target's own definitions. One that never

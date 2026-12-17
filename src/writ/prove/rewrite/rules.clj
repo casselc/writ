@@ -1,10 +1,11 @@
 (ns writ.prove.rewrite.rules
   "The structural rewrite rules, pattern -> template pairs over terms,
-  matching them, and checking each against the runtime with test.check."
+  matching them, and checking each against the runtime with the selected
+  property backend."
   (:require [clojure.string :as str]
-            [clojure.test.check :as tc]
-            [clojure.test.check.generators :as gen]
-            [clojure.test.check.properties :as prop]
+            [writ.check.backend :as tc]
+            [writ.check.generators :as gen]
+            [writ.check.properties :as prop]
             [writ.pattern :as p]
             [writ.prove.term :as t :refer [head]]))
 
@@ -285,12 +286,15 @@
                       (and r (t/same (second l) (second r))))))))
         res (tc/quick-check trials p :seed seed)]
     (if (:pass? res)
-      {:rule nm :ok true}
-      {:rule nm :ok false :counterexample (get-in res [:shrunk :smallest])})))
+      {:rule nm :backend (tc/backend) :ok true}
+      {:rule nm :backend (tc/backend) :ok false
+       :counterexample (get-in res [:shrunk :smallest])})))
 
 (defn self-test
   "Check every pattern rule (or `rules`) against the runtime."
   ([] (self-test pattern-rules 200 42))
   ([rules trials seed]
    (let [rs (mapv #(check-rule % trials seed) rules)]
-     {:ok (every? :ok rs) :failures (vec (remove :ok rs)) :checked (count rs)})))
+     {:backend (tc/backend)
+      :ok (every? :ok rs) :failures (vec (remove :ok rs))
+      :checked (count rs)})))

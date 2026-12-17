@@ -4,6 +4,7 @@
   (:require [clojure.test :refer [deftest is testing]]
             [clojure.java.io]
             [writ.book]
+            [writ.check.backend :as property-backend]
             [writ.spec :as spec]
             [writ.prove :as prover]
             [writ.prove.term :as t]
@@ -17,6 +18,7 @@
 
 (deftest every-pattern-rule-agrees-with-the-runtime
   (let [r (rw/self-test)]
+    (is (= :test-check (property-backend/backend) (:backend r)))
     (is (:ok r) (pr-str (:failures r)))
     (is (<= 35 (:checked r)))))
 
@@ -24,10 +26,12 @@
   ;; (rest nil) is (), not nil
   (let [r (rw/self-test '[[rest-nil-wrong [:call rest [:nil]] [:nil]]] 100 42)]
     (is (not (:ok r)))
+    (is (= :test-check (:backend (first (:failures r)))))
     (is (= 'rest-nil-wrong (:rule (first (:failures r)))))))
 
 (deftest the-normaliser-agrees-with-the-runtime-on-closed-terms
   (let [r (rw/ground-check 400 42)]
+    (is (= :test-check (:backend r)))
     (is (:ok r) (pr-str (:counterexample r)))))
 
 ;; --- the model keeps Clojure's distinctions ---------------------------------
@@ -178,6 +182,7 @@
 (deftest sort-and-distinct-are-modelled-on-integer-lists
   (testing "the model computes what sort and distinct compute"
     (let [r (rw/model-check 300 42)]
+      (is (= :test-check (:backend r)))
       (is (:ok r) (pr-str (:counterexample r)))))
   (testing "on a list of integers, sorting is inserting each element in turn"
     (is (= 'reduce (second (norm {:types '{xs (List Nat)}} [:call 'sort [:call 'distinct 'xs]]))))

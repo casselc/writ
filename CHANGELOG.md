@@ -4,6 +4,10 @@
 
 ### Integrations
 
+- Writ's internal rewrite-rule, ground-term, and model qualifications can run
+  from unchanged source through test.check (the default) or optional
+  jolt-hegel. Select `WRIT_PROPERTY_BACKEND=hegel` before loading rewrite
+  namespaces; reports identify the process-scoped backend.
 - `writ.spec/graph-descriptors` returns a versioned, defensive description of
   type-state, value-state, and behaviour graphs. It resolves value-machine
   domains and normalizes behaviour routing while keeping Writ's mutable
