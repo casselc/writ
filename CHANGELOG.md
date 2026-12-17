@@ -12,6 +12,11 @@
   that seam. It compares semantic outcomes under test.check and jolt-hegel
   v0.11.0, including shrinking a bad rewrite to `1` versus `0` and exercising
   both paths through a guarded law generated from shared Malli domains.
+- Generated law checks now accept explicit `:target-mode :runtime` for
+  external or otherwise unreadable implementations. Writ still owns the law,
+  binding validation, and verdict, while provenance records that target source
+  was not statically qualified. The source-checked default never falls back
+  automatically, and ordinary checks and proof evidence are unchanged.
 - `writ.spec/graph-descriptors` returns a versioned, defensive description of
   type-state, value-state, and behaviour graphs. It resolves value-machine
   domains and normalizes behaviour routing while keeping Writ's mutable

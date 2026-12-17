@@ -290,17 +290,25 @@
 (defn- spec-start
   "The spec's entry, as a check of spec-ns with opts reads it, its laws,
   lemmas first, and its static check, timed by timed."
-  [spec-ns opts timed]
-  (let [e (entry spec-ns (:target opts) (:proof opts))
-        proof-e (:writ.spec/proof e)]
-    {:e e :target (:target e) :anns (:anns e) :data (:data e) :proof-e proof-e
-     :lemma-names (set (map :name (:lemmas proof-e)))
-     ;; lemmas first, so a law proved after them may cite them
-     :laws (into (mapv #(assoc % :lemma true) (:lemmas proof-e)) (:laws e))
-     :static (timed :static #(if-let [errs (seq (bvars/declaration-errors spec-ns e))]
-                               ;; the vars first: an undeclared one reads as effect code
-                               {:ok false :error (str/join "\n" errs)}
-                               (with-graph-errors (static-check e) e spec-ns)))}))
+  ([spec-ns opts timed]
+   (spec-start spec-ns opts timed true))
+  ([spec-ns opts timed source-check?]
+   (let [e (entry spec-ns (:target opts) (:proof opts))
+         proof-e (:writ.spec/proof e)]
+     {:e e :target (:target e) :anns (:anns e) :data (:data e) :proof-e proof-e
+      :lemma-names (set (map :name (:lemmas proof-e)))
+      ;; lemmas first, so a law proved after them may cite them
+      :laws (into (mapv #(assoc % :lemma true) (:lemmas proof-e)) (:laws e))
+      :static (timed :static #(if-let [errs (seq (bvars/declaration-errors spec-ns e))]
+                                ;; the vars first: an undeclared one reads as effect code
+                                {:ok false :error (str/join "\n" errs)}
+                                (if source-check?
+                                  (with-graph-errors (static-check e) e spec-ns)
+                                  ;; Generated runtime evidence deliberately makes no
+                                  ;; claim about target source, termination or purity.
+                                  {:ok true
+                                   :decreases-obligations []
+                                   :loop-evidence {}})))})))
 
 (defn- check-start
   "The state a check of spec-ns starts from: its clock, the spec's entry,
@@ -593,17 +601,21 @@
 (defn- law-plan-options! [opts]
   (when-not (map? opts)
     (law-plan-usage! :invalid-options {:options opts}))
-  (when-let [unknown (seq (remove #{:target :laws} (keys opts)))]
+  (when-let [unknown (seq (remove #{:target :laws :target-mode} (keys opts)))]
     (law-plan-usage! :unknown-options
                      {:options (vec (sort-by pr-str unknown))}))
   (when (and (contains? opts :target) (not (symbol? (:target opts))))
     (law-plan-usage! :invalid-target {:target (:target opts)}))
+  (when-not (contains? #{nil :source-checked :runtime} (:target-mode opts))
+    (law-plan-usage! :invalid-target-mode
+                     {:target-mode (:target-mode opts)
+                      :supported [:runtime :source-checked]}))
   (let [selected (:laws opts)]
     (when-not (and (vector? selected) (seq selected) (every? symbol? selected))
       (law-plan-usage! :invalid-laws {:laws selected}))
     (when-not (= (count selected) (count (distinct selected)))
       (law-plan-usage! :duplicate-laws {:laws selected})))
-  opts)
+  (update opts :target-mode #(or % :source-checked)))
 
 (defn- data-type-names
   "The named data declarations mentioned by portable type form `t`.
@@ -719,7 +731,9 @@
   "Build an ephemeral plan for an external generated-law runner.
 
   Options require a non-empty vector of exact law names under `:laws`; `:target`
-  may select an alternate implementation namespace. Version 2 supports
+  may select an alternate implementation namespace. `:target-mode :runtime`
+  explicitly skips static qualification of that implementation for external or
+  otherwise unreadable code; the default is `:source-checked`. Version 2 supports
   universal laws whose remaining body contains no nested quantifier. Writ owns
   qualification, type conformance and proposition evaluation. Version 2 adds
   pure descriptors under `:types`, and per-law `:logic` plus a semantic `:path`
@@ -734,53 +748,54 @@
   test or prove their contracts; callers must retain the ordinary Writ check
   for assumption qualification."
   [spec-ns opts]
-  (law-plan-options! opts)
-  (when-not (symbol? spec-ns)
-    (law-plan-usage! :invalid-spec {:spec spec-ns}))
-  (let [st (assoc (spec-start spec-ns opts (fn [_ f] (f)))
-                  :spec-ns spec-ns :opts opts)]
-    (when-not (:ok (:static st))
-      (law-plan-usage! :static-check-failed
-                       {:detail (:error (:static st))}))
-    (let [{:keys [e target ctx deferred] :as st} (with-check-env st)]
-      (when (seq deferred)
-        (law-plan-usage! :termination-obligations
-                         {:laws (mapv :name deferred)}))
-      (when (seq (:behaviour-vars e))
-        (law-plan-usage! :behaviour-vars-unsupported {}))
-      (let [by-name (into {} (map (juxt :name identity)) (:laws st))
-            selected (:laws opts)
-            unknown (vec (remove #(contains? by-name %) selected))]
-        (when (seq unknown)
-          (law-plan-usage! :unknown-laws
-                           {:laws unknown
-                            :known (vec (sort-by str (keys by-name)))}))
-        (let [laws
-              (mapv
-               (fn [law-name]
-                 (let [law (get by-name law-name)
-                       qp (qualified-prop st law)
-                       [bindings body] (laws/leading-foralls qp)
-                       logic (law-logic body)]
-                   (when (:lemma law)
-                     (law-plan-usage! :lemma-unsupported {:law law-name}))
-                   (when (empty? bindings)
-                     (law-plan-usage! :unquantified-law {:law law-name}))
-                   (when (some prop/quant? (tree-seq coll? seq body))
-                     (law-plan-usage! :nested-quantifier {:law law-name}))
-                   {:id law-name
-                    :bindings (mapv (fn [[name type]]
-                                      {:name name :type type})
-                                    bindings)
-                    :logic logic
-                    :evaluate! (law-case-evaluator
-                                ctx (:tenv st) law-name bindings body logic)}))
-               selected)]
-          {:writ/law-execution-plan 2
-           :spec spec-ns
-           :target target
-           :types (law-type-descriptors (:tenv st) laws)
-           :laws laws})))))
+  (let [opts (law-plan-options! opts)]
+    (when-not (symbol? spec-ns)
+      (law-plan-usage! :invalid-spec {:spec spec-ns}))
+    (let [source-check? (= :source-checked (:target-mode opts))
+          st (assoc (spec-start spec-ns opts (fn [_ f] (f)) source-check?)
+                    :spec-ns spec-ns :opts opts)]
+      (when-not (:ok (:static st))
+        (law-plan-usage! :static-check-failed
+                         {:detail (:error (:static st))}))
+      (let [{:keys [e target ctx deferred] :as st} (with-check-env st)]
+        (when (seq deferred)
+          (law-plan-usage! :termination-obligations
+                           {:laws (mapv :name deferred)}))
+        (when (seq (:behaviour-vars e))
+          (law-plan-usage! :behaviour-vars-unsupported {}))
+        (let [by-name (into {} (map (juxt :name identity)) (:laws st))
+              selected (:laws opts)
+              unknown (vec (remove #(contains? by-name %) selected))]
+          (when (seq unknown)
+            (law-plan-usage! :unknown-laws
+                             {:laws unknown
+                              :known (vec (sort-by str (keys by-name)))}))
+          (let [laws
+                (mapv
+                 (fn [law-name]
+                   (let [law (get by-name law-name)
+                         qp (qualified-prop st law)
+                         [bindings body] (laws/leading-foralls qp)
+                         logic (law-logic body)]
+                     (when (:lemma law)
+                       (law-plan-usage! :lemma-unsupported {:law law-name}))
+                     (when (empty? bindings)
+                       (law-plan-usage! :unquantified-law {:law law-name}))
+                     (when (some prop/quant? (tree-seq coll? seq body))
+                       (law-plan-usage! :nested-quantifier {:law law-name}))
+                     {:id law-name
+                      :bindings (mapv (fn [[name type]]
+                                        {:name name :type type})
+                                      bindings)
+                      :logic logic
+                      :evaluate! (law-case-evaluator
+                                  ctx (:tenv st) law-name bindings body logic)}))
+                 selected)]
+            {:writ/law-execution-plan 2
+             :spec spec-ns
+             :target target
+             :types (law-type-descriptors (:tenv st) laws)
+             :laws laws}))))))
 
 (defn- termination-first
   "The laws' results, the generated termination laws tried first: they

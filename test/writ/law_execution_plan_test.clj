@@ -5,12 +5,35 @@
             [writ.spec-demo.kernel-laws :as kernel-laws]
             [writ.spec-demo.kernel-laws-spec]
             [writ.spec-demo.ping-spec]
+            [writ.spec-demo.runtime-target-spec]
             [writ.spec-demo.sign-spec]
             [writ.spec-demo.tally-spec]
             [writ.spec-demo.tree-spec]))
 
 (defn- error-of [f]
   (try (f) nil (catch Throwable error error)))
+
+(deftest runtime-target-mode-is-explicit-and-source-unchecked
+  (let [default-error
+        (error-of #(spec/law-execution-plan
+                    'writ.spec-demo.runtime-target-spec
+                    {:laws ['normalization-reaches-zero]}))
+        plan (spec/law-execution-plan
+              'writ.spec-demo.runtime-target-spec
+              {:laws ['normalization-reaches-zero]
+               :target-mode :runtime})]
+    (is (= :static-check-failed (:reason (ex-data default-error))))
+    (is (= {:result :pass :path :unconditional}
+           ((get-in plan [:laws 0 :evaluate!]) [7]))))
+  (is (false? (:ok (spec/check 'writ.spec-demo.runtime-target-spec
+                               {:target-mode :runtime
+                                :prove false})))
+      "ordinary checks never inherit the generated runtime-source bypass")
+  (let [error (error-of #(spec/law-execution-plan
+                          'writ.spec-demo.runtime-target-spec
+                          {:laws ['normalization-reaches-zero]
+                           :target-mode :automatic}))]
+    (is (= :invalid-target-mode (:reason (ex-data error))))))
 
 (deftest a-law-plan-keeps-evaluation-owned-by-writ
   (let [plan (spec/law-execution-plan
