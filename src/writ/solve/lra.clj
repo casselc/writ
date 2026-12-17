@@ -43,14 +43,20 @@
 
 ;; a part of the state, and a change to it: one read of the array at a
 ;; place fixed when this is compiled
-(defmacro ^:private arr [st k] `(aget ~(with-meta st {:tag 'objects}) ~(get slots k)))
-(defmacro ^:private put! [st k v] `(aset ~(with-meta st {:tag 'objects}) ~(get slots k) ~v))
+(defmacro ^:private arr [st k]
+  `(aget ~(with-meta st {:tag "[Ljava.lang.Object;"}) ~(get slots k)))
+(defmacro ^:private put! [st k v]
+  `(aset ~(with-meta st {:tag "[Ljava.lang.Object;"}) ~(get slots k) ~v))
 (defn- part
   "The part k of the state, k known only when it runs: :lo or :hi."
   [^objects st k]
   (aget st (get slots k)))
 (defmacro ^:private sw! [st k f & args]
-  `(let [st# ~st] (aset ^objects st# ~(get slots k) (~f (aget ^objects st# ~(get slots k)) ~@args))))
+  (let [array (gensym "state")
+        hinted (with-meta array {:tag "[Ljava.lang.Object;"})]
+    `(let [~array ~st]
+       (aset ~hinted ~(get slots k)
+             (~f (aget ~hinted ~(get slots k)) ~@args)))))
 
 (defn make
   "A theory solver for one search: at most max-pivots pivots a check.  Its

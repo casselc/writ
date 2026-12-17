@@ -29,6 +29,12 @@ in the oldest form, `(graph g {:states .. :edges ..})`, goes through
 `bin/migrate_graph.clj` first. The `writ.spec :refer` vector follows the
 forms used.
 
+Current Writ has one type-state graph per spec namespace. If an older namespace
+contains several named `{:states ... :edges ...}` graphs, the command leaves it
+unchanged and asks you to split those graphs into separate spec namespaces
+first. Silently rewriting only the first graph would produce a partial and
+misleading migration.
+
 It leaves two things to you, each kept as it was under a `;;
 TODO(migrate):` line, which the script prints too: an `invariant` whose
 state keyword names no type the file declares (a state of a type from a

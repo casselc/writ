@@ -83,6 +83,197 @@ ordinary fn call, so the spec namespace it checks is quoted.
                        :git/sha "<sha>"}}}}}
 ```
 
+### Optional generated graph exploration
+
+Writ's ordinary checks and proofs remain the authority for a spec. For an
+additional generated-history search, add jolt-hegel as a test dependency and
+call the Writ-owned façade:
+
+```clojure
+(require '[writ.hegel :as hegel])
+
+(hegel/explore!
+ 'my.shop-spec
+ {:graph 'checkout
+  :kind :value-state
+  :run-options {:seed 42 :test-cases 50}})
+```
+
+For a mixed type-state graph, `:operations` selects complete operation groups:
+
+```clojure
+(hegel/explore
+ 'my.shop-spec
+ {:graph 'checkout
+  :kind :type-state
+  :operations ['reserve 'charge]})
+```
+
+The result records omitted operations as partial generated evidence. Selection
+never turns an unsupported edge into a claim that it was tested.
+
+Operations with generated non-state arguments require explicit Hegel
+generators. Vectors follow the operation's non-state argument order; Writ uses
+the declared state position when it assembles the actual call:
+
+```clojure
+(require '[hegel.generator :as g])
+
+(hegel/explore
+ 'my.counter-spec
+ {:graph 'counter
+  :kind :type-state
+  :argument-generators
+  {'add-left  [(g/integer -10 10)]
+   'add-right [(g/integer -10 10)]}})
+```
+
+Generators are explicit because broad Writ types such as `Any` do not imply a
+useful command domain. Hegel owns drawing, shrinking, and replay; Writ retains
+argument placement, target invocation, and landing classification. The
+generators are not included in returned evidence or journals.
+
+The integration is lazy: requiring or running ordinary Writ does not load
+jolt-hegel or its native engine. Supported type-state graphs keep refinement
+classification and target execution inside Writ; value-state graphs use their
+resolved domains and default transitions. Hegel supplies stateful generation,
+shrinking, replay evidence, coverage, and bounded journals. See
+[Graph descriptors](docs/graph-descriptors.md#optional-jolt-hegel-exploration)
+for options, limits, and evidence semantics.
+
+### One Malli domain, selectable generated-law backend
+
+`writ.generated` lets an application describe a law's binder domains once with
+Malli and select either stock test.check or jolt-hegel at the call site:
+
+```clojure
+(require '[writ.generated :as generated])
+
+(generated/check-laws
+ 'my.shop-spec
+ {:backend :test-check                 ; or :hegel
+  :laws ['reservation-is-idempotent]
+  :domains
+  {'reservation-is-idempotent
+   {'reservation {:malli Reservation}}}
+  :law-coverage
+  {'reservation-is-idempotent {:min-conclusion-checks 100}}
+  :run-options {:test-cases 500 :seed 20261224}})
+```
+
+Writ owns the selected law, binding order, target invocation, and verdict.
+Malli owns the value domain. The selected runner owns generation and shrinking.
+Every selected law and binder must have exactly one domain, so a misspelled or
+silently unused schema is rejected before either optional integration loads.
+The returned Writ envelope has the same top-level verdict and per-law summary
+for both backends; backend-specific replay and diagnostics remain available in
+`:backend-report`. Raw schemas and generator objects are not returned.
+
+The `:test-check` backend resolves `malli.generator/generator` and therefore
+uses Malli's normal JVM generator stack. The `:hegel` backend resolves
+`hegel.malli/generator`, so the same schema can drive native generation on
+Jolt without loading Malli's test.check adapter. A generated pass remains
+evidence rather than proof.
+
+For implications, portable `:law-coverage` requirements can demand true and
+false hypotheses, real conclusion checks, or a maximum discard ratio. Both
+backends report the same semantic counts. Coverage is collected in a separate
+generation-only pass, so shrinking and replay cannot make a vacuous domain
+look adequate:
+
+```clojure
+{:law-coverage
+ {'only-a-reserved-order-is-charged
+  {:min-hypothesis-true 10
+   :min-hypothesis-false 5
+   :min-conclusion-checks 10
+   :max-discard-ratio 0.9}}}
+```
+
+### Optional generated law checking
+
+The same façade can run selected original Writ laws with Hegel generation and
+shrinking. Writ still validates the binder values and evaluates the registered
+proposition against the target implementation:
+
+```clojure
+(hegel/check-laws
+ 'my.shop-spec
+ {:laws ['reservation-is-idempotent]
+  :run-options {:test-cases 500 :database ""}})
+```
+
+Hegel derives native generators for `Int`, `Nat`, `Bool`, `String`, `Char`, and
+`Unit`, and for finite, nonrecursive Writ `data` declarations reachable from
+the law's binders. Constructor fields and instantiated type parameters are
+derived with the enclosing value. Recursive data, records, broad types such as
+`Any`, and intentionally correlated inputs require an explicit whole-input
+generator:
+
+```clojure
+(require '[hegel.generator :as g])
+
+(hegel/check-laws
+ 'my.set-spec
+ {:laws ['union-commutes]
+  :input-generators
+  {'union-commutes
+   (g/fmap (fn [x] [x x]) (g/integer -100 100))}})
+```
+
+The override produces the complete vector of quantified bindings, allowing it
+to shrink related values together. Each law is a separate Hegel run with its
+own seed and replay evidence. A generated pass remains `:evidence :generated`,
+not a Writ proof or an adequacy result.
+
+An implication can otherwise pass because its hypothesis was rarely—or
+never—true. Optional law coverage makes the required semantic paths explicit:
+
+```clojure
+(hegel/check-laws
+ 'my.shop-spec
+ {:laws ['only-a-reserved-order-is-charged]
+  :law-coverage
+  {'only-a-reserved-order-is-charged
+   {:min-hypothesis-true 10
+    :min-hypothesis-false 5
+    :min-conclusion-checks 10}}
+  :run-options {:test-cases 500 :database ""}})
+```
+
+Coverage uses a separate generation-only observations run, so its counts omit
+targeting and speculative shrink attempts. The ordinary law run still retains
+normal shrinking and replay. Its confirmed per-law counts and requirement
+verdict appear under `:law-coverage`; a missed requirement fails the Writ-owned
+run-level verdict.
+
+### Optional generated behaviour checking
+
+`check-behavior` drives a real implementation with generated inputs and asks
+Writ to judge each complete trace:
+
+```clojure
+(require '[writ.hegel :as hegel]
+         '[writ.run :as run])
+
+(hegel/check-behavior
+ 'my.checkout-spec
+ {:setup open-disposable-store!
+  :execute (fn [store input]
+             (run/trace-of (run/run 'my.checkout store input)))
+  :teardown close-and-delete-store!
+  :run-options {:test-cases 100 :seed 42 :database ""}})
+```
+
+Hegel derives common scalar, fixed-map, tuple, union, and bounded collection
+input shapes; `:input-generator` overrides that choice when the useful domain
+is narrower or correlated. Setup and teardown bracket every generated and
+shrink-replayed candidate. The returned trace must identify the exact generated
+input. Writ checks its graph, outcomes, temporal patterns, and retained value
+laws. Source replay that Writ deliberately avoids because a step has external
+effects remains visible under `:unchecked`; it does not invalidate the
+independently observed run.
+
 ## Behaviour specs
 
 A behaviour spec is the blueprint of a program: what it takes, the
@@ -3436,6 +3627,11 @@ bin/migrate_behaviour.clj path/to/x_spec.clj` rewrites it.
 `stateDiagram-v2`, and `(spec/plan 'my.spec)` prints it with the rest of
 the plan; see [Other entry points](#other-entry-points).
 
+Tools that need the graph as data can call
+`(spec/graph-descriptors 'my.spec)`. It returns a versioned, defensive
+projection of type-state, value-state, or behaviour graphs without exposing
+Writ's registry internals; see [Graph descriptors](docs/graph-descriptors.md).
+
 ### Graphs of values
 
 Some code is a state machine: a screen flow, a protocol, an order's
@@ -4260,7 +4456,12 @@ Several things guard the prover itself:
   has, and a lemma is cited only if it was proved. A proof it rejects is
   not reported. What must be trusted is the rewrite rules, the induction
   schemes and the checker, not the search.
-- Each rewrite rule is checked against the runtime by test.check.
+- Each rewrite rule is checked against the runtime by the selected property
+  backend. It defaults to test.check. To qualify the same rewrite source with
+  optional jolt-hegel, make jolt-hegel available and start a fresh process
+  with `WRIT_PROPERTY_BACKEND=hegel`. Selection is process-scoped because the
+  rewrite generators are constructed when their namespaces load; reports name
+  the selected backend.
 - Random closed terms are normalised and run, to check that the
   normaliser agrees with jolt.
 - A proof must unfold one of the target's own definitions. One that never

@@ -13,10 +13,10 @@
             [writ.spec.generated :as generated]
             [writ.law :as lw]
             [writ.spec.surface :refer [*unprobed* check-level! defn-parts fail! registry source-url]]
-            [writ.spec.prop :refer [desugar eliminate-exists head? plain quant? try-prove]]
+            [writ.spec.prop :as prop :refer [desugar eliminate-exists head? plain quant? try-prove]]
             [writ.spec.gen :refer [*parallel* par-map type->gen]]
             [writ.spec.env-graph :as env]
-            [writ.spec.laws :refer [calls-target? eval-in evaluator leading-foralls proof-own qualify test-law]]
+            [writ.spec.laws :as laws :refer [calls-target? eval-in evaluator leading-foralls proof-own qualify test-law]]
             [writ.spec.static :refer [erase-data refines-of static-check]]
             [writ.spec.outcomes :refer [unsaid]]
             [writ.spec.effects :refer [check-effects]]
@@ -583,6 +583,204 @@
                        (assoc (select-keys l [:name :lemma :termination :totality :total :fn :opts :relies])
                               :qp (try (qualified-prop st l) (catch Throwable _ nil))))
                      (:laws st))}))))
+
+(defn- law-plan-usage! [reason data]
+  (throw (ex-info "cannot build Writ law execution plan"
+                  (assoc data :type ::invalid-law-execution-plan
+                         :writ/usage-error? true
+                         :reason reason))))
+
+(defn- law-plan-options! [opts]
+  (when-not (map? opts)
+    (law-plan-usage! :invalid-options {:options opts}))
+  (when-let [unknown (seq (remove #{:target :laws} (keys opts)))]
+    (law-plan-usage! :unknown-options
+                     {:options (vec (sort-by pr-str unknown))}))
+  (when (and (contains? opts :target) (not (symbol? (:target opts))))
+    (law-plan-usage! :invalid-target {:target (:target opts)}))
+  (let [selected (:laws opts)]
+    (when-not (and (vector? selected) (seq selected) (every? symbol? selected))
+      (law-plan-usage! :invalid-laws {:laws selected}))
+    (when-not (= (count selected) (count (distinct selected)))
+      (law-plan-usage! :duplicate-laws {:laws selected})))
+  opts)
+
+(defn- data-type-names
+  "The named data declarations mentioned by portable type form `t`.
+
+  Type parameters in `bound` are declaration-local names, not references to
+  other declarations. Record keys likewise describe fields rather than types."
+  [tenv bound t]
+  (cond
+    (symbol? t)
+    (if (and (not (contains? bound t))
+             (map? (get tenv t))
+             (map? (:ctors (get tenv t)))
+             (not (:tvar (get tenv t))))
+      #{t}
+      #{})
+
+    (map? t)
+    (into #{} (mapcat #(data-type-names tenv bound %) (vals t)))
+
+    (coll? t)
+    (into #{} (mapcat #(data-type-names tenv bound %) t))
+
+    :else #{}))
+
+(defn- constructor-descriptor [ctor {:keys [fields]}]
+  {:tag (keyword (name ctor))
+   :fields (vec fields)})
+
+(defn- data-descriptor [{:keys [params ctors]}]
+  {:kind :data
+   :parameters (vec params)
+   :constructors (mapv (fn [[ctor details]]
+                         (constructor-descriptor ctor details))
+                       (sort-by (comp str key) ctors))})
+
+(defn- law-type-descriptors
+  "Pure descriptors for named data reachable from the selected binders.
+
+  Only reachable declarations are exported. Their constructor fields are
+  retained as Writ type forms, so recursive and parameterized declarations do
+  not need a second generator language. Ordering is stable for reproducible
+  inspection; the execution plan itself remains ephemeral because it also
+  contains callbacks."
+  [tenv laws]
+  (let [roots (into #{}
+                    (mapcat (fn [{:keys [bindings]}]
+                              (mapcat #(data-type-names tenv #{} (:type %))
+                                      bindings)))
+                    laws)]
+    (loop [pending (vec (sort-by str roots))
+           seen #{}
+           descriptors (sorted-map-by #(compare (pr-str %1) (pr-str %2)))]
+      (if-let [name (first pending)]
+        (if (contains? seen name)
+          (recur (subvec pending 1) seen descriptors)
+          (let [{:keys [params ctors] :as declaration} (get tenv name)
+                referenced (into #{}
+                                 (mapcat (fn [[_ {:keys [fields]}]]
+                                           (mapcat #(data-type-names
+                                                     tenv (set params) %)
+                                                   fields)))
+                                 ctors)]
+            (recur (into (subvec pending 1)
+                         (sort-by str (remove seen referenced)))
+                   (conj seen name)
+                   (assoc descriptors name
+                          (data-descriptor declaration)))))
+        descriptors))))
+
+(defn- structural-implication?
+  "Can `holds` discard while evaluating this proposition structure?
+
+  `and` is evaluated proposition by proposition, so an implication in one of
+  its branches remains a hypothesis boundary. Implications embedded in an
+  ordinary Clojure expression have already been desugared to `if` and are not
+  classified here."
+  [body]
+  (or (head? body "=>")
+      (and (head? body "and")
+           (boolean (some structural-implication? (rest body))))))
+
+(defn- law-logic [body]
+  {:kind (if (structural-implication? body)
+           :implication
+           :unconditional)})
+
+(defn- verdict-path [logic result]
+  (case (:kind logic)
+    :implication (if (= :discard result)
+                   :hypothesis-false
+                   :hypothesis-true)
+    :unconditional :unconditional))
+
+(defn- law-case-evaluator [ctx tenv law-name bindings body logic]
+  (let [vars (mapv first bindings)
+        types (mapv second bindings)]
+    (fn [values]
+      (when-not (and (vector? values) (= (count bindings) (count values)))
+        (law-plan-usage! :invalid-binding-values
+                         {:law law-name :expected (count bindings)}))
+      (doseq [[index type value] (map vector (range) types values)]
+        (when-not (try (boolean (prop/conforms? type value tenv))
+                       (catch Throwable _ false))
+          ;; Generated values may be sensitive. Identify the bad binding and
+          ;; declared type without copying the value into an integration error.
+          (law-plan-usage! :binding-outside-type
+                           {:law law-name :index index :declared-type type})))
+      (let [verdict (laws/holds (assoc ctx :vars vars) body
+                                (zipmap vars values))]
+        (assoc verdict :path (verdict-path logic (:result verdict)))))))
+
+(defn law-execution-plan
+  "Build an ephemeral plan for an external generated-law runner.
+
+  Options require a non-empty vector of exact law names under `:laws`; `:target`
+  may select an alternate implementation namespace. Version 2 supports
+  universal laws whose remaining body contains no nested quantifier. Writ owns
+  qualification, type conformance and proposition evaluation. Version 2 adds
+  pure descriptors under `:types`, and per-law `:logic` plus a semantic `:path`
+  on evaluator verdicts. The `:evaluate!` callbacks accept one vector of
+  binding values and return Writ's `{:result :pass|:fail|:discard ...}` verdict.
+
+  The plan contains executable callbacks and is deliberately not portable
+  evidence. Integrations must not serialize it or describe a generated pass as
+  proof. Specs with deferred termination obligations or behaviour variables
+  are rejected until a runner can preserve those lifecycle rules. Assumed
+  functions execute normally, but this generated-law plan does not separately
+  test or prove their contracts; callers must retain the ordinary Writ check
+  for assumption qualification."
+  [spec-ns opts]
+  (law-plan-options! opts)
+  (when-not (symbol? spec-ns)
+    (law-plan-usage! :invalid-spec {:spec spec-ns}))
+  (let [st (assoc (spec-start spec-ns opts (fn [_ f] (f)))
+                  :spec-ns spec-ns :opts opts)]
+    (when-not (:ok (:static st))
+      (law-plan-usage! :static-check-failed
+                       {:detail (:error (:static st))}))
+    (let [{:keys [e target ctx deferred] :as st} (with-check-env st)]
+      (when (seq deferred)
+        (law-plan-usage! :termination-obligations
+                         {:laws (mapv :name deferred)}))
+      (when (seq (:behaviour-vars e))
+        (law-plan-usage! :behaviour-vars-unsupported {}))
+      (let [by-name (into {} (map (juxt :name identity)) (:laws st))
+            selected (:laws opts)
+            unknown (vec (remove #(contains? by-name %) selected))]
+        (when (seq unknown)
+          (law-plan-usage! :unknown-laws
+                           {:laws unknown
+                            :known (vec (sort-by str (keys by-name)))}))
+        (let [laws
+              (mapv
+               (fn [law-name]
+                 (let [law (get by-name law-name)
+                       qp (qualified-prop st law)
+                       [bindings body] (laws/leading-foralls qp)
+                       logic (law-logic body)]
+                   (when (:lemma law)
+                     (law-plan-usage! :lemma-unsupported {:law law-name}))
+                   (when (empty? bindings)
+                     (law-plan-usage! :unquantified-law {:law law-name}))
+                   (when (some prop/quant? (tree-seq coll? seq body))
+                     (law-plan-usage! :nested-quantifier {:law law-name}))
+                   {:id law-name
+                    :bindings (mapv (fn [[name type]]
+                                      {:name name :type type})
+                                    bindings)
+                    :logic logic
+                    :evaluate! (law-case-evaluator
+                                ctx (:tenv st) law-name bindings body logic)}))
+               selected)]
+          {:writ/law-execution-plan 2
+           :spec spec-ns
+           :target target
+           :types (law-type-descriptors (:tenv st) laws)
+           :laws laws})))))
 
 (defn- termination-first
   "The laws' results, the generated termination laws tried first: they

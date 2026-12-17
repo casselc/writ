@@ -19,9 +19,9 @@
   in writ.prove.rewrite.linear, what is known of a term in
   writ.prove.rewrite.known, and the rules for maps in
   writ.prove.rewrite.maps; the public vars they hold are named here too."
-  (:require [clojure.test.check :as tc]
-            [clojure.test.check.generators :as gen]
-            [clojure.test.check.properties :as prop]
+  (:require [writ.check.backend :as tc]
+            [writ.check.generators :as gen]
+            [writ.check.properties :as prop]
             [writ.prove.rewrite.known :as k
              :refer [int-elems? data-type-of-term data-field-type term-type tuple-part-type
                      lin-of all-int? fixed-int all-num-lits? seq-makers equality ih-rewrite
@@ -1198,19 +1198,21 @@
   of ten undecided tests is 2^10 branches."
   ([] (ground-check 300 42))
   ([trials seed]
-   (let [p (prop/for-all [x (gen-ground 3)]
-             (let [o (returns #(t/evaluate x))
-                   nf (when o
-                        (try (normalize (context {}) x)
-                             (catch clojure.lang.ExceptionInfo e
-                               (if (::fuel (ex-data e)) ::no-normal-form (throw e)))))]
-               (or (nil? o) (= ::no-normal-form nf)
-                   (let [n (returns #(t/evaluate nf))]
-                     (and n (t/same (second o) (second n)))))))
+   (let [p (prop/for-all* [(gen-ground 3)]
+             (fn [x]
+               (let [o (returns #(t/evaluate x))
+                     nf (when o
+                          (try (normalize (context {}) x)
+                               (catch clojure.lang.ExceptionInfo e
+                                 (if (::fuel (ex-data e)) ::no-normal-form (throw e)))))]
+                 (or (nil? o) (= ::no-normal-form nf)
+                     (let [n (returns #(t/evaluate nf))]
+                       (and n (t/same (second o) (second n))))))))
          res (tc/quick-check trials p :seed seed)]
      (if (:pass? res)
-       {:ok true}
-       {:ok false :counterexample (first (get-in res [:shrunk :smallest]))}))))
+       {:backend (tc/backend) :ok true}
+       {:backend (tc/backend) :ok false
+        :counterexample (first (get-in res [:shrunk :smallest]))}))))
 
 ;; --- the models of clojure.core fns against the runtime -------------------------
 
@@ -1220,13 +1222,16 @@
   ([] (model-check 300 42))
   ([trials seed]
    (let [ctx (context {:types '{xs (List Int)}})
-         p (prop/for-all [xs (gen/one-of [(gen/return nil) (gen/list gen-int) (gen/vector gen-int)])
-                          dedup? gen/boolean]
-             (let [call (if dedup? [:call 'sort [:call 'distinct 'xs]] [:call 'sort 'xs])
-                   want (realize (t/evaluate call {'xs xs}))]
-               (and (= want (realize (t/evaluate (sort-model ctx (nth call 2)) {'xs xs})))
-                    (= want (realize (t/evaluate (normalize ctx call) {'xs xs}))))))
+         p (prop/for-all*
+            [(gen/one-of [(gen/return nil) (gen/list gen-int) (gen/vector gen-int)])
+             gen/boolean]
+            (fn [xs dedup?]
+              (let [call (if dedup? [:call 'sort [:call 'distinct 'xs]] [:call 'sort 'xs])
+                    want (realize (t/evaluate call {'xs xs}))]
+                (and (= want (realize (t/evaluate (sort-model ctx (nth call 2)) {'xs xs})))
+                     (= want (realize (t/evaluate (normalize ctx call) {'xs xs})))))))
          res (tc/quick-check trials p :seed seed)]
      (if (:pass? res)
-       {:ok true}
-       {:ok false :counterexample (get-in res [:shrunk :smallest])}))))
+       {:backend (tc/backend) :ok true}
+       {:backend (tc/backend) :ok false
+        :counterexample (get-in res [:shrunk :smallest])}))))

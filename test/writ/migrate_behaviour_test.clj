@@ -19,6 +19,17 @@
   (let [[t] (migrate "(ns a.light-spec\n  (:require [writ.spec :refer [spec graph]]))\n(spec a.light)\n(graph light {})\n")]
     (is (str/includes? t "\n(graph {})\n") t)))
 
+(deftest multiple-retired-state-graphs-require-an-explicit-split
+  (let [source
+        (str "(ns a.multi-spec (:require [writ.spec :refer [spec graph]]))\n"
+             "(spec a.multi)\n"
+             "(graph one {:states {:a Int} :edges {}})\n"
+             "(graph two {:states {:b String} :edges {}})\n")
+        [migrated todos] (migrate source)]
+    (is (= source migrated))
+    (is (= 1 (count todos)))
+    (is (str/includes? (first todos) "split the namespace"))))
+
 (deftest a-machine-becomes-a-graph-of-values
   (let [[t] (migrate (str "(ns a.t-spec (:require [writ.spec :refer [spec data ann machine]]))\n(spec a.t)\n"
                           "(machine turnstile\n  {:step step :start [:Locked]\n   :transitions {[:Unlocked] {[:Push] [:Locked]}\n                 [:Locked] {[:Coin] [:Unlocked]}}\n   :final [[:Locked]]\n   :before [[[:Locked] [:Unlocked]]]})\n"))]

@@ -1,0 +1,132 @@
+(ns writ.law-execution-plan-test
+  (:require [clojure.test :refer [deftest is testing]]
+            [writ.spec :as spec]
+            [writ.spec-demo.conjoined-implication-spec]
+            [writ.spec-demo.kernel-laws :as kernel-laws]
+            [writ.spec-demo.kernel-laws-spec]
+            [writ.spec-demo.ping-spec]
+            [writ.spec-demo.sign-spec]
+            [writ.spec-demo.tally-spec]
+            [writ.spec-demo.tree-spec]))
+
+(defn- error-of [f]
+  (try (f) nil (catch Throwable error error)))
+
+(deftest a-law-plan-keeps-evaluation-owned-by-writ
+  (let [plan (spec/law-execution-plan
+              'writ.spec-demo.kernel-laws-spec
+              {:laws ['add-commutes]})
+        law (first (:laws plan))]
+    (is (= 2 (:writ/law-execution-plan plan)))
+    (is (= 'writ.spec-demo.kernel-laws-spec (:spec plan)))
+    (is (= 'writ.spec-demo.kernel-laws (:target plan)))
+    (is (= {} (:types plan)))
+    (is (= 'add-commutes (:id law)))
+    (is (= [{:name 'a :type 'Int} {:name 'b :type 'Int}]
+           (:bindings law)))
+    (is (= {:kind :unconditional} (:logic law)))
+    (is (= {:result :pass :path :unconditional}
+           ((:evaluate! law) [2 -7])))))
+
+(deftest data-descriptors-are-reachable-stable-and-recursive
+  (let [shape-plan
+        (spec/law-execution-plan
+         'writ.spec-demo.kernel-laws-spec
+         {:laws ['an-area-is-not-negative]})
+        tree-plan
+        (spec/law-execution-plan
+         'writ.spec-demo.tree-spec
+         {:laws ['size-counts]})
+        nested-plan
+        (spec/law-execution-plan
+         'writ.spec-demo.ping-spec
+         {:laws ['a-tree-is-one-more-than-its-forest]})]
+    (is (= {'Shape
+            {:kind :data
+             :parameters []
+             :constructors [{:tag :circle :fields ['Nat]}
+                            {:tag :rect :fields ['Nat 'Nat]}]}}
+           (:types shape-plan)))
+    (is (= {'Tree
+            {:kind :data
+             :parameters []
+             :constructors [{:tag :Leaf :fields []}
+                            {:tag :Node :fields ['Tree 'Nat 'Tree]}]}}
+           (:types tree-plan)))
+    (is (= {'Tree
+            {:kind :data
+             :parameters []
+             :constructors [{:tag :node :fields ['(List Tree)]}]}}
+           (:types nested-plan)))
+    (is (= (:types tree-plan)
+           (read-string (pr-str (:types tree-plan)))))))
+
+(deftest implication-verdicts-identify-the-semantic-path
+  (let [plan (spec/law-execution-plan
+              'writ.spec-demo.kernel-laws-spec
+              {:laws ['clamp-stays-in-range]})
+        law (first (:laws plan))
+        evaluate! (:evaluate! law)]
+    (is (= {:kind :implication} (:logic law)))
+    (is (= {:result :pass :path :hypothesis-true}
+           (evaluate! [0 -1 1])))
+    (is (= {:result :discard :path :hypothesis-false}
+           (evaluate! [0 1 -1])))
+    (with-redefs [kernel-laws/clamp (fn [_ _ _] 100)]
+      (is (= :hypothesis-true (:path (evaluate! [0 -1 1]))))
+      (is (= :fail (:result (evaluate! [0 -1 1])))))))
+
+(deftest a-structural-implication-under-conjunction-retains-its-path
+  (let [plan (spec/law-execution-plan
+              'writ.spec-demo.conjoined-implication-spec
+              {:laws ['positive-values-echo-and-all-values-are-stable]})
+        law (first (:laws plan))]
+    (is (= {:kind :implication} (:logic law)))
+    (is (= {:result :discard :path :hypothesis-false}
+           ((:evaluate! law) [0])))
+    (is (= {:result :pass :path :hypothesis-true}
+           ((:evaluate! law) [1])))))
+
+(deftest generated-values-are-checked-before-the-target-runs
+  (let [plan (spec/law-execution-plan
+              'writ.spec-demo.kernel-laws-spec
+              {:laws ['add-commutes]})
+        error (error-of #((get-in plan [:laws 0 :evaluate!]) [1 "secret"]))]
+    (is (= :binding-outside-type (:reason (ex-data error))))
+    (is (= 1 (:index (ex-data error))))
+    (is (= 'Int (:declared-type (ex-data error))))
+    (is (not (contains? (ex-data error) :value)))
+    (is (not (.contains (ex-message error) "secret")))))
+
+(deftest assumed-functions-run-as-real-code-without-claiming-their-obligations
+  (let [plan (spec/law-execution-plan
+              'writ.spec-demo.tally-spec
+              {:laws ['each-count-is-how-often]})
+        evaluate! (get-in plan [:laws 0 :evaluate!])]
+    (is (= [{:name 'xs :type '(List Nat)}
+            {:name 'x :type 'Nat}]
+           (get-in plan [:laws 0 :bindings])))
+    (is (= {:result :pass :path :unconditional}
+           (evaluate! [[1 2 1] 1])))))
+
+(deftest law-selection-is-exact-and-universal
+  (testing "unknown and duplicate selections are refused"
+    (is (= :unknown-laws
+           (:reason
+            (ex-data
+             (error-of #(spec/law-execution-plan
+                         'writ.spec-demo.kernel-laws-spec
+                         {:laws ['not-a-law]}))))))
+    (is (= :duplicate-laws
+           (:reason
+            (ex-data
+             (error-of #(spec/law-execution-plan
+                         'writ.spec-demo.kernel-laws-spec
+                         {:laws ['add-commutes 'add-commutes]})))))))
+  (testing "the first version does not pretend a closed example is generated"
+    (is (= :unquantified-law
+           (:reason
+            (ex-data
+             (error-of #(spec/law-execution-plan
+                         'writ.spec-demo.sign-spec
+                         {:laws ['zero-is-0]}))))))))
